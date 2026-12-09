@@ -1387,10 +1387,14 @@
     });
   }
 
-  /* Valide et publie une pull request : horodatage (articles), vérification, approbation, fusion. */
+  /* Valide et publie une pull request : horodatage (articles), vérification, approbation, fusion.
+     On s'appuie toujours sur la position exacte de la branche (l'API des pull requests peut avoir
+     quelques secondes de retard), et on retente la fusion si GitHub n'est pas encore prêt. */
+  function attendre(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
+
   function publier(p, surEtape) {
     var jr = session.jetons.redacteur, jc = session.jetons.chef;
-    var etape = Promise.resolve();
+    var etape;
     if (p.type === 'article') {
       var a = JSON.parse(JSON.stringify(p.article));
       var slug = a.slug; delete a.slug;
@@ -1405,18 +1409,30 @@
       surEtape('Horodatage de la publication…');
       etape = commit(jr, p.branche, [{ chemin: '_contenu/articles/' + slug + '.json', contenu: JSON.stringify(a, null, 1) + '\n' }],
         'Publication validée par ' + session.nom);
+    } else {
+      etape = gh(jr, 'GET', '/repos/' + DEPOT + '/git/ref/heads/' + chemin(p.branche)).then(function (r) { return r.object.sha; });
     }
-    return etape.then(function () {
-      return gh(jr, 'GET', '/repos/' + DEPOT + '/pulls/' + p.pr.number);
-    }).then(function (pr) {
-      return attendreVerification(pr.head.sha, surEtape).then(function () { return pr; });
-    }).then(function (pr) {
+    var sha;
+    return etape.then(function (s) {
+      sha = s;
+      return attendreVerification(sha, surEtape);
+    }).then(function () {
       surEtape('Validation…');
-      return gh(jc, 'POST', '/repos/' + DEPOT + '/pulls/' + pr.number + '/reviews', { event: 'APPROVE', body: 'Validé par ' + session.nom + ' via l’espace rédaction.' })
-        .then(function () { return pr; });
-    }).then(function (pr) {
+      return gh(jc, 'POST', '/repos/' + DEPOT + '/pulls/' + p.pr.number + '/reviews', { event: 'APPROVE', commit_id: sha, body: 'Validé par ' + session.nom + ' via l’espace rédaction.' });
+    }).then(function () {
       surEtape('Mise en ligne…');
-      return gh(jc, 'PUT', '/repos/' + DEPOT + '/pulls/' + pr.number + '/merge', { merge_method: 'squash', sha: pr.head.sha, commit_title: pr.title + ' (#' + pr.number + ')' });
+      var essai = 0;
+      return (function fusionner() {
+        essai++;
+        return gh(jc, 'PUT', '/repos/' + DEPOT + '/pulls/' + p.pr.number + '/merge', { merge_method: 'squash', sha: sha, commit_title: p.pr.title + ' (#' + p.pr.number + ')' }).catch(function (e) {
+          /* 405 : GitHub n'a pas encore pris en compte la validation ou la vérification ; 409 : fiche pas encore à jour */
+          if ((e.status === 405 || e.status === 409) && essai < 8) {
+            surEtape('Mise en ligne… (GitHub finalise, essai ' + (essai + 1) + ')');
+            return attendre(4000).then(fusionner);
+          }
+          throw e;
+        });
+      })();
     }).then(function () {
       return gh(jr, 'DELETE', '/repos/' + DEPOT + '/git/refs/heads/' + chemin(p.branche)).catch(function () { return null; });
     });
