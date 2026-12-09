@@ -329,6 +329,11 @@ def main():
                 contenu = contenu.replace("</title>\n", "</title>\n" + bloc.group(0), 1)
         dest.write_text(contenu, encoding="utf-8")
 
+    # pages d'articles supprimés définitivement (plus de fichier de données) : retirées du site
+    for page in (RACINE / "article").glob("*.html"):
+        if nfc(page.stem) not in articles:
+            page.unlink()
+
     # grilles
     grille(RACINE / "tous-les-articles.html", publies)
     grille(RACINE / "à-la-une.html", [a for a in publies if a.get("a_la_une")])
