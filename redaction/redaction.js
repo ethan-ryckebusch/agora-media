@@ -742,10 +742,36 @@
             (a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (a.date_affichee || dateFr(a.publication)),
             dep ? { cle: 'depublie', texte: 'Dépublié' } : { cle: 'publie', texte: 'En ligne' },
             [dep ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
-              h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier')]);
+              h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier'),
+              estChef() ? boutonVisibilite(a) : null]);
         })) : h('p', { class: 'r-vide', text: 'Pas encore d’article publié.' })
       );
     }).catch(erreurVue);
+  }
+
+  /* Dépublier / republier (rédac chef) : passe par une proposition validée aussitôt. */
+  function boutonVisibilite(a) {
+    var dep = a.publie === false;
+    var bouton = h('button', { type: 'button', class: dep ? 'r-btn r-btn--clair' : 'r-btn r-btn--rouge' }, dep ? 'Republier' : 'Dépublier');
+    bouton.addEventListener('click', function () {
+      var titre = texteBrut(a.titre);
+      if (!window.confirm(dep ? 'Remettre « ' + titre + ' » en ligne ?' : 'Retirer « ' + titre + ' » du site ? Il disparaîtra des grilles et sa page ne sera plus accessible. Tu pourras le republier plus tard.')) return;
+      var d = JSON.parse(JSON.stringify(a));
+      var slug = d.slug; delete d.slug;
+      d.publie = dep;
+      var branche = 'redaction/' + (dep ? 'republier-' : 'depublier-') + ascii(slug).slice(0, 60) + '-' + Date.now().toString(36);
+      var message = (dep ? 'Republication : ' : 'Dépublication : ') + titre;
+      occupe(bouton, commit(session.jetons.redacteur, branche, [{ chemin: '_contenu/articles/' + slug + '.json', contenu: JSON.stringify(d, null, 1) + '\n' }], message + '\n\nDemandé par ' + session.nom + '.').then(function () {
+        return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: message, head: branche, base: 'main', body: 'Demandé par **' + session.nom + '** via l’espace rédaction.' });
+      }).then(function (pr) {
+        return publier({ type: 'visibilite', pr: pr, branche: branche }, function (m) { bouton.textContent = m; });
+      }).then(function () {
+        toast(dep ? 'Article remis en ligne ✔ (1 à 2 minutes)' : 'Article retiré du site ✔ (1 à 2 minutes)');
+        cache.articles = null;
+        route();
+      }).catch(function (e) { toast(e.message, true); }));
+    });
+    return bouton;
   }
 
   function erreurVue(e) {
