@@ -615,7 +615,7 @@
     var form = h('form', { onsubmit: function (e) {
       e.preventDefault();
       err.textContent = '';
-      occupe(bouton, connexion(id.value.trim().toLowerCase(), mdp.value).then(function () {
+      occupe(bouton, connexion(id.value.trim().toLowerCase(), normaliserMotDePasse(mdp.value)).then(function () {
         mdp.value = '';
         route();
       }).catch(function (e) { err.textContent = e.message; }));
@@ -625,6 +625,13 @@
       h('p', { text: message || 'Connecte-toi avec l’identifiant et le mot de passe fournis par l’équipe Agora.' }),
       form)));
     id.focus();
+  }
+
+  /* Les mots de passe générés ont la forme xxxxx-xxxxx-xxxxx-xxxxx : on ignore les espaces,
+     majuscules ou mots collés par erreur autour (ex. « Copier »). */
+  function normaliserMotDePasse(v) {
+    var m = String(v).toLowerCase().replace(/\s+/g, '').match(/[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}/);
+    return m ? m[0] : v;
   }
 
   function connexion(identifiant, mdp) {
@@ -1129,7 +1136,7 @@
           h('div', { class: 'r-alerte' }, 'Ce mot de passe ne sera plus jamais affiché. Transmets-le à ' + nom + ' par un message privé (pas dans un groupe), puis ferme cette page.'),
           h('p', { class: 'u-mt14' }, 'Adresse : ', h('strong', { text: new URL('./', location.href).href })),
           h('p', null, 'Identifiant : ', h('strong', { text: identifiant })),
-          h('div', { class: 'r-secret' }, mdp, h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier'))));
+          h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier'))));
         zoneSecret.scrollIntoView({ behavior: 'smooth' });
       }
 
@@ -1320,7 +1327,7 @@
             h('h2', { class: 'r-section-titre u-mt0', text: 'C’est installé ✔' }),
             h('div', { class: 'r-alerte' }, 'Voici ton mot de passe. Enregistre-le tout de suite dans ton gestionnaire de mots de passe : il ne sera plus jamais affiché.'),
             h('p', { class: 'u-mt14' }, 'Identifiant : ', h('strong', { text: id })),
-            h('div', { class: 'r-secret' }, mdp, h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier')),
+            h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier')),
             h('a', { class: 'r-btn', href: '#/' }, 'Aller à la connexion')));
           form.hidden = true;
         }).catch(function (e) { etat.textContent = ''; err.textContent = e.message; }));

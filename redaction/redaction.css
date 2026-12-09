@@ -238,3 +238,5 @@ p { margin: 0; }
 .u-mt24 { margin-top: 24px; }
 .u-mt32 { margin-top: 32px; }
 .u-collant { position: sticky; bottom: 12px; z-index: 3; }
+
+.r-secret__mdp { user-select: all; font: inherit; }
