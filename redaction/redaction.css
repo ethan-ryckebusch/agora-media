@@ -243,3 +243,5 @@ p { margin: 0; }
 .r-masque { -webkit-text-security: disc; font-family: ui-monospace, Menlo, monospace; }
 .r-etapes { margin: 10px 0 18px; padding-left: 22px; display: grid; gap: 6px; }
 .r-alerte-carte { border: 2px solid var(--orange); margin-bottom: 24px; }
+.r-case--petite { font-weight: 500; font-size: 14px; }
+.r-case--petite input { width: 16px; height: 16px; }

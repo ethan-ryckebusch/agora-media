@@ -630,6 +630,7 @@
     var id = h('input', { type: 'text', inputmode: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
     var mdp = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
     var err = h('p', { class: 'r-erreur', role: 'alert' });
+    var voir = h('label', { class: 'r-case r-case--petite' }, h('input', { type: 'checkbox', onchange: function (e) { mdp.type = e.target.checked ? 'text' : 'password'; } }), 'Afficher le mot de passe');
     var bouton = h('button', { type: 'submit', class: 'r-btn' }, 'Se connecter');
     var form = h('form', { onsubmit: function (e) {
       e.preventDefault();
@@ -638,7 +639,7 @@
         mdp.value = '';
         route();
       }).catch(function (e) { err.textContent = e.message; }));
-    } }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), err, bouton);
+    } }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), voir, err, bouton);
     afficher(h('div', { class: 'r-connexion' }, h('div', { class: 'r-carte' },
       h('h1', { text: 'Espace rédaction' }),
       h('p', { text: message || 'Connecte-toi avec ton adresse e-mail et le mot de passe fourni par l’équipe Agora.' }),
@@ -667,8 +668,10 @@
         c = comptes.comptes[ancien];
         identifiant = ancien;
       }
-      if (!c) throw new Error('Adresse e-mail ou mot de passe incorrect.');
-      return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Adresse e-mail ou mot de passe incorrect.'); }).then(function (coffre) {
+      if (!c) throw new Error(String(email).indexOf('@') < 0
+        ? 'Identifiant inconnu. Connecte-toi avec ton adresse e-mail.'
+        : 'Aucun accès n’est enregistré pour cette adresse e-mail. Vérifie qu’elle est bien écrite, ou demande à un administrateur avec quelle adresse ton accès a été créé.');
+      return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Mot de passe incorrect pour cette adresse e-mail.'); }).then(function (coffre) {
         return lirePublic(CHEMIN_CLES).then(JSON.parse).then(function (cles) {
           /* le coffre contient les clés d'équipe : { redacteur: …, chef: … } */
           var roles = Object.keys(coffre);
