@@ -175,6 +175,15 @@
   function enc64(texte) { return b64(enc.encode(texte)); }
   function chemin(p) { return p.split('/').map(encodeURIComponent).join('/'); }
 
+  /* Lecture publique sans quota d'API (utilisée avant la connexion). */
+  function lirePublic(p) {
+    return fetch('https://raw.githubusercontent.com/' + DEPOT + '/main/' + chemin(p) + '?t=' + Date.now(), { cache: 'no-store' }).then(function (r) {
+      if (r.status === 404) { var e = new Error('Élément introuvable sur GitHub.'); e.status = 404; throw e; }
+      if (!r.ok) throw new Error('GitHub ne répond pas (' + r.status + '). Réessaie dans un instant.');
+      return r.text();
+    }, function () { throw new Error('Impossible de joindre GitHub. Vérifie ta connexion internet.'); });
+  }
+
   function lireFichier(jeton, p, ref) {
     return gh(jeton, 'GET', '/repos/' + DEPOT + '/contents/' + chemin(p) + '?ref=' + encodeURIComponent(ref || 'main') + '&_=' + Date.now(), undefined, true);
   }
@@ -635,14 +644,14 @@
   }
 
   function connexion(identifiant, mdp) {
-    return gh(null, 'GET', '/repos/' + DEPOT + '/contents/' + CHEMIN_COMPTES + '?ref=main&_=' + Date.now(), undefined, true).then(JSON.parse, function (e) {
+    return lirePublic(CHEMIN_COMPTES).then(JSON.parse, function (e) {
       if (e.status === 404) { location.hash = '#/installation'; throw new Error('L’espace rédaction n’est pas encore installé.'); }
       throw e;
     }).then(function (comptes) {
       var c = comptes.comptes[identifiant];
       if (!c) throw new Error('Identifiant ou mot de passe incorrect.');
       return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Identifiant ou mot de passe incorrect.'); }).then(function (coffre) {
-        return gh(null, 'GET', '/repos/' + DEPOT + '/contents/' + CHEMIN_CLES + '?ref=main&_=' + Date.now(), undefined, true).then(JSON.parse).then(function (cles) {
+        return lirePublic(CHEMIN_CLES).then(JSON.parse).then(function (cles) {
           /* le coffre contient les clés d'équipe : { redacteur: …, chef: … } */
           var roles = Object.keys(coffre);
           return Promise.all(roles.map(function (r) {
@@ -1287,7 +1296,7 @@
   function vueInstallation() {
     document.getElementById('nav').hidden = true;
     afficher(h('p', { class: 'r-chargement', text: 'Vérification…' }));
-    gh(null, 'GET', '/repos/' + DEPOT + '/contents/' + CHEMIN_COMPTES + '?ref=main&_=' + Date.now()).then(function () {
+    lirePublic(CHEMIN_COMPTES).then(function () {
       location.hash = '#/'; vueConnexion('L’espace rédaction est déjà installé.');
     }, function (e) {
       if (e.status !== 404) return erreurVue(e);
