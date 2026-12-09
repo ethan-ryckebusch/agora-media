@@ -1,0 +1,64 @@
+# Agora — génère et met en ligne le site à chaque modification de la branche main.
+# Sur une proposition d'article (pull request), le même contrôle tourne sans publier :
+# il vérifie que l'article est valide avant que le rédacteur en chef puisse le valider.
+
+name: Publier le site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publication-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verifier:
+    name: Vérifier et générer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer Pillow (traitement des images)
+        run: pip install pillow==11.3.0
+
+      - name: Générer les pages et les métadonnées
+        run: |
+          python _outils/generer.py
+          python _outils/seo.py
+
+      - name: Préparer le site (sans les dossiers de travail)
+        run: |
+          mkdir _site
+          rsync -a --exclude '.git' --exclude '.github' --exclude '_*' --exclude '.DS_Store' ./ _site/
+
+      - name: Envoyer le site généré
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  publier:
+    name: Mettre en ligne
+    if: github.event_name != 'pull_request'
+    needs: verifier
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploiement.outputs.page_url }}
+    steps:
+      - id: deploiement
+        uses: actions/deploy-pages@v4

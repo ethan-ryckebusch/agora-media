@@ -57,17 +57,7 @@ RUBRIQUES = {
     "institutions": "Institutions",
 }
 
-AUTEURS = {
-    "arnaud-del-socorro": {"nom": "Arnaud Del Socorro", "role": "Rédacteur en chef web",
-                           "linkedin": "https://www.linkedin.com/in/arnaud-del-socorro-95ba3a347/"},
-    "carla-davailleau": {"nom": "Carla Davailleau", "role": "Rédactrice",
-                         "linkedin": "https://www.linkedin.com/in/carla-davailleau-0405b5262/"},
-    "lukas-derrou": {"nom": "Lukas Derrou", "role": "Rédacteur en chef réseaux",
-                     "linkedin": "https://www.linkedin.com/in/lukas-derrou-0681b3273/"},
-    "arthur-birault": {"nom": "Arthur Birault", "role": "Rédacteur",
-                       "linkedin": "https://www.linkedin.com/in/arthur-birault"},
-    "etienne-domercq": {"nom": "Etienne Domercq", "role": "Rédacteur", "linkedin": None},
-}
+AUTEURS = json.loads((RACINE / "_contenu/equipe.json").read_text(encoding="utf-8"))
 
 # Anciennes adresses Wix encore connues de Google -> nouvelle adresse.
 REDIRECTIONS = {
@@ -226,23 +216,24 @@ def image_defaut():
 
 # ------------------------------------------------------------- articles
 
+def donnees_articles():
+    """slug -> données de _contenu/articles/<slug>.json"""
+    return {nfc(f.stem): json.loads(f.read_text(encoding="utf-8"))
+            for f in (RACINE / "_contenu/articles").glob("*.json")}
+
+
 def charger_dates():
-    f = OUTILS / "articles.json"
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    return {k: {"publication": v["publication"], "modification": v["modification"]}
+            for k, v in donnees_articles().items()}
 
 
 def sauver_dates(dates):
-    (OUTILS / "articles.json").write_text(
-        json.dumps(dates, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    pass  # les dates vivent désormais dans _contenu/articles/*.json
 
 
 def images_des_cartes():
-    """slug d'article -> image de couverture, lue dans tous-les-articles.html."""
-    src = (RACINE / "tous-les-articles.html").read_text(encoding="utf-8")
-    res = {}
-    for m in re.finditer(r'href="article/([^"]+?)(?:\.html)?">\s*<div class="post-card__media">\s*<img [^>]*src="([^"]+)"', src):
-        res[nfc(m.group(1))] = "/" + m.group(2)
-    return res
+    """slug d'article -> image de couverture."""
+    return {k: "/" + v["image"] for k, v in donnees_articles().items() if v.get("image")}
 
 
 def analyser_article(fichier, dates, couvertures):

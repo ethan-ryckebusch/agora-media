@@ -1,0 +1,50 @@
+{
+ "articles": [
+  "les-leçons-politiques-de-game-of-thrones",
+  "tchernobyl-40-ans-après",
+  "le-fléau-du-terrorisme-l-état-d-urgence-face-à-l-insécurité",
+  "drapeau-palestinien-dans-les-manifestations-pourquoi-ça-dérange"
+ ],
+ "cartes": {
+  "les-leçons-politiques-de-game-of-thrones": {
+   "extrait": "ATTENTION SPOILER !!! Game of Thrones, c’est le mariage entre l’univers minimaliste de George R. R. Martin, des réalisateurs visionnaires, un casting 5 étoiles et une bande originale unique qui résonne encore dans nos mémoires. Alors que la série fête ses débuts il y a 15 ans, regardons les aspects politiques à tirer du scénario ultraréaliste d’une des meilleures séries de l’histoire de la télévision.",
+   "meta": [
+    "Arthur Birault",
+    "6 min de lecture"
+   ],
+   "alt": "Face à face avec les leçons politiques de Game of Thrones",
+   "img": "assets/img/articles/game-of-thrones.avif",
+   "titre": "Face à face avec les leçons politiques de Game of Thrones"
+  },
+  "tchernobyl-40-ans-après": {
+   "extrait": "Le 26 avril 1986 à 1h23 du matin, l’humanité connait le pire accident nucléaire de son histoire. En une nuit, le réacteur 4 de la centrale nucléaire de Tchernobyl devient connu dans le monde entier. 40 ans après, récit d’une nuit qui a redéfini le nucléaire civil à travers le monde.",
+   "meta": [
+    "Arthur Birault",
+    "4 min de lecture"
+   ],
+   "alt": "Tchernobyl : 40 ans après",
+   "img": "assets/img/articles/tchernobyl-hd.png",
+   "titre": "Tchernobyl : 40 ans après"
+  },
+  "le-fléau-du-terrorisme-l-état-d-urgence-face-à-l-insécurité": {
+   "extrait": "Le 13 novembre 2015, Paris, la France et le monde se retrouvent plongés dans un climat de terreur. Les attentats terroristes du 13 novembre marquent un point de bascule dans les mesures prises par l’Etat français pour lutter contre le terrorisme, devenu la principale menace intérieure pour les individus.",
+   "meta": [
+    "Arnaud Del Socorro",
+    "4 min de lecture"
+   ],
+   "alt": "Le fléau du terrorisme : l’état d’urgence face à l’insécurité",
+   "img": "assets/img/articles/terrorisme.avif",
+   "titre": "Le fléau du terrorisme : l’état d’urgence face à l’insécurité"
+  },
+  "drapeau-palestinien-dans-les-manifestations-pourquoi-ça-dérange": {
+   "extrait": "Ce dimanche 12 octobre, place de la République à Paris, le drapeau palestinien a été enlevé et remplacé par le drapeau français sous les applaudissements d’un rassemblement patriotique français. Pour certains, il s’agit d’une manière de réaffirmer l’identité française en tant que priorité, pour d’autres, cela représente seulement un irrespect pour les peuples opprimés.",
+   "meta": [
+    "Carla Davailleau",
+    "3 min de lecture"
+   ],
+   "alt": "Drapeau palestinien dans les manifestations : pourquoi ça dérange ?",
+   "img": "assets/img/articles/drapeau-palestinien.webp",
+   "titre": "Drapeau palestinien dans les manifestations : pourquoi ça dérange ?"
+  }
+ }
+}
