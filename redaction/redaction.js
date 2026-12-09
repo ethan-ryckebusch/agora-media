@@ -197,7 +197,7 @@
   /* ================================================================ GitHub */
 
   function gh(jeton, methode, chemin, corps, brut) {
-    var opts = { method: methode, headers: { 'Accept': brut ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } };
+    var opts = { method: methode, cache: 'no-store', headers: { 'Accept': brut ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } };
     if (jeton) opts.headers.Authorization = 'Bearer ' + jeton;
     if (corps !== undefined) { opts.body = JSON.stringify(corps); opts.headers['Content-Type'] = 'application/json'; }
     var url = chemin.indexOf('http') === 0 ? chemin : API + chemin;
@@ -242,6 +242,17 @@
 
   /* Écrit plusieurs fichiers en un seul commit sur une branche (créée si besoin). */
   function commit(jeton, branche, fichiers, message, depuis) {
+    return commitUneFois(jeton, branche, fichiers, message, depuis).catch(function (e) {
+      if (e.status === 422 && /fast forward|fast-forward/i.test((e.details && e.details.message) || '')) {
+        return new Promise(function (ok) { setTimeout(ok, 1500); }).then(function () {
+          return commitUneFois(jeton, branche, fichiers, message, depuis);
+        });
+      }
+      throw e;
+    });
+  }
+
+  function commitUneFois(jeton, branche, fichiers, message, depuis) {
     var ref = '/repos/' + DEPOT + '/git/refs/heads/' + chemin(branche);
     var base;
     return gh(jeton, 'GET', '/repos/' + DEPOT + '/git/ref/heads/' + chemin(branche)).then(function (r) {
