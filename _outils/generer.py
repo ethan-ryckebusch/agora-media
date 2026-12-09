@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""
+Agora — génération des pages à partir des données.
+
+    python3 _outils/generer.py        (puis python3 _outils/seo.py)
+
+Sources :
+  _contenu/articles/<slug>.json   un fichier par article (texte, auteurs, dates…)
+  _contenu/accueil.json           les 4 articles de « Les derniers articles publiés »
+  _contenu/equipe.json            les rédacteurs
+  _gabarits/article.html          la mise en page d'un article (copie exacte du site)
+
+Le script réécrit :
+  article/<slug>.html             une page par article
+  index.html                      uniquement la grille « Les derniers articles publiés »
+  tous-les-articles.html, à-la-une.html, les 5 rubriques, les pages rédacteurs :
+                                  uniquement la grille d'articles
+
+Rien d'autre n'est touché : le reste de chaque page (design, textes) est conservé tel quel.
+Les articles dépubliés ("publie": false) disparaissent des grilles et leur page est retirée.
+"""
+
+import html
+import json
+import re
+import sys
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+RACINE = Path(__file__).resolve().parent.parent
+CONTENU = RACINE / "_contenu"
+PARIS = ZoneInfo("Europe/Paris")
+
+RUBRIQUES = {
+    "société": "Société",
+    "économie": "Économie",
+    "international": "International",
+    "histoire": "Histoire",
+    "institutions": "Institutions",
+}
+MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin",
+        "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+
+# Balises autorisées dans le corps et les sources d'un article (tout le reste est retiré).
+BALISES = {"p", "h2", "h3", "strong", "em", "ul", "ol", "li", "a", "br", "figure", "img", "figcaption"}
+ATTRIBUTS = {"a": {"href", "target", "rel"}, "img": {"src", "alt"}}
+
+
+def nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
+def cle_tri(slug):
+    """Ordre des grilles : alphabétique, sans tenir compte des accents (comme le site actuel)."""
+    sans = unicodedata.normalize("NFD", slug)
+    return "".join(c for c in sans if not unicodedata.combining(c)).lower()
+
+
+def esc(s):
+    return html.escape(s, quote=True)
+
+
+# ---------------------------------------------------------- nettoyage HTML
+
+def nettoyer(fragment):
+    """Filtre de sécurité : ne garde que les balises et attributs autorisés.
+    Les articles existants passent ce filtre sans modification."""
+    def balise(m):
+        fermante, nom, attrs = m.group(1), m.group(2).lower(), m.group(3) or ""
+        if nom not in BALISES:
+            return ""
+        if fermante:
+            return f"</{nom}>"
+        gardes = []
+        for a_nom, a_val in re.findall(r'([a-zA-Z-]+)="([^"]*)"', attrs):
+            a_nom = a_nom.lower()
+            if a_nom not in ATTRIBUTS.get(nom, set()):
+                continue
+            if a_nom in ("href", "src"):
+                v = html.unescape(a_val).strip().lower()
+                if not (v.startswith(("https://", "http://", "mailto:", "../", "/")) or re.match(r"^[\w%.-]", v)):
+                    continue
+                if v.startswith(("javascript:", "data:", "vbscript:")):
+                    continue
+            gardes.append(f'{a_nom}="{a_val}"')
+        return f"<{nom}" + "".join(" " + g for g in gardes) + ">"
+
+    fragment = re.sub(r"(?is)<(script|style|iframe|object|embed)[^>]*>.*?</\1\s*>", "", fragment)
+    return re.sub(r"<(/?)([a-zA-Z0-9]+)((?:\s+[^>]*)?)\s*/?>", balise, fragment)
+
+
+# --------------------------------------------------------------- données
+
+def lire(chemin):
+    return json.loads(chemin.read_text(encoding="utf-8"))
+
+
+def charger():
+    equipe = lire(CONTENU / "equipe.json")
+    articles = {}
+    for f in sorted((CONTENU / "articles").glob("*.json")):
+        a = lire(f)
+        a["slug"] = nfc(f.stem)
+        completer(a, equipe)
+        articles[a["slug"]] = a
+    return articles, equipe
+
+
+def date_fr(iso, avec_annee=True):
+    d = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(PARIS)
+    return f"{d.day} {MOIS[d.month - 1]}" + (f" {d.year}" if avec_annee else "")
+
+
+def completer(a, equipe):
+    """Calcule les champs dérivés pour les nouveaux articles (les anciens les ont déjà)."""
+    a.setdefault("publie", True)
+    noms = [equipe[s]["nom"] for s in a["auteurs"]]
+    a.setdefault("auteurs_affiches", " et ".join(noms))
+    a.setdefault("titre_page", f"{a['titre']} | Agora")
+    if not a.get("date_affichee"):
+        a["date_affichee"] = date_fr(a["publication"])
+    if "maj_affichee" not in a:
+        a["maj_affichee"] = date_fr(a["modification"]) if a["modification"][:10] != a["publication"][:10] else None
+    if not a.get("temps_lecture"):
+        mots = len(re.sub(r"<[^>]+>", " ", a["corps"]).split())
+        a["temps_lecture"] = f"{max(1, round(mots / 200))} min de lecture"
+    if not a.get("categories"):
+        cats = [[a["rubrique"], RUBRIQUES[a["rubrique"]]]] if a.get("rubrique") else []
+        cats += [[s, equipe[s]["nom"]] for s in a["auteurs"]]
+        if a.get("a_la_une"):
+            cats.append(["à-la-une", "À la une"])
+        a["categories"] = cats
+    a.setdefault("extrait_liste", a.get("chapo") or "")
+    a.setdefault("carte_meta",
+                 f'{a["auteurs_affiches"]}<br>{a["date_affichee"]}<span class="post-card__dot"></span>{a["temps_lecture"]}')
+    a.setdefault("carte_titre", a["titre"])
+
+
+def lies_auto(a, articles):
+    """3 articles récents de la même rubrique (pour les nouveaux articles)."""
+    autres = [b for b in articles.values() if b["publie"] and b["slug"] != a["slug"]]
+    meme = [b for b in autres if b.get("rubrique") == a.get("rubrique")]
+    recents = sorted(meme, key=lambda b: b["publication"], reverse=True)
+    if len(recents) < 3:
+        recents += [b for b in sorted(autres, key=lambda b: b["publication"], reverse=True) if b not in recents]
+    return [b["slug"] for b in recents[:3]]
+
+
+# ------------------------------------------------------------ article
+
+def figure(a):
+    leg = f"\n        <figcaption>{a['image_legende']}</figcaption>" if a.get("image_legende") else ""
+    return (f'      <figure>\n        <img src="../{a["image"]}" alt="{esc(a["image_alt"])}">{leg}\n'
+            f"      </figure>")
+
+
+def corps_article(a):
+    corps = nettoyer(a["corps"])
+    if a.get("figure_auto"):
+        # nouvel article : l'image de couverture se place après le premier paragraphe
+        parties = corps.split("\n\n", 1)
+        corps = parties[0] + "\n\n" + figure(a) + ("\n\n" + parties[1] if len(parties) > 1 else "")
+    if a.get("sources"):
+        corps += f'\n      <div class="article__sources">\n{nettoyer(a["sources"])}\n      </div>'
+    return corps
+
+
+def page_article(a, articles, gabarit):
+    lignes = [
+        '    <p class="article__meta">',
+        f'      <span>{a["auteurs_affiches"]}</span>',
+        f'      <span>{a["date_affichee"]}</span>',
+        f'      <span>{a["temps_lecture"]}</span>',
+        "    </p>",
+        "",
+        f'    <h1 class="article__title">{a["titre"]}</h1>',
+        "",
+    ]
+    if a.get("maj_affichee"):
+        lignes += [f'    <p class="article__updated">Dernière mise à jour : {a["maj_affichee"]}</p>', ""]
+    lignes += [
+        '    <div class="article__body">',
+        corps_article(a),
+        "    </div>",
+        "",
+        '    <ul class="article__tags">',
+        *[f'      <li><a class="article__tag" href="../tous-les-articles">{t}</a></li>' for t in a["tags"]],
+        "    </ul>",
+        "",
+        '    <p class="article__categories">',
+        *[f'      <a href="../{k}">{v}</a>' for k, v in a["categories"]],
+        "    </p>",
+    ]
+    lies = [s for s in (a.get("lies") or lies_auto(a, articles)) if s in articles and articles[s]["publie"]]
+    cartes = []
+    for s in lies:
+        b = articles[s]
+        cartes.append(
+            '      <article class="related-card">\n'
+            f'        <a class="related-card__media" href="{s}">\n'
+            f'          <img src="../{b["image"]}" alt="{b["image_alt"]}">\n'
+            "        </a>\n"
+            f'        <a class="related-card__title" href="{s}">{b["titre"]}</a>\n'
+            "      </article>")
+    return (gabarit.replace("@@TITRE_PAGE@@", a["titre_page"])
+                   .replace("@@ARTICLE@@", "\n".join(lignes))
+                   .replace("@@LIES@@", "\n\n".join(cartes)))
+
+
+# ------------------------------------------------------------- grilles
+
+def carte_liste(a):
+    return (f'        <a class="post-card post-card--list" href="article/{a["slug"]}">\n'
+            '          <div class="post-card__media">\n'
+            f'            <img src="{a["image"]}" alt="{a["image_alt"]}">\n'
+            "          </div>\n"
+            '          <div class="post-card__body">\n'
+            f'            <p class="post-card__meta--inline">{a["carte_meta"]}</p>\n'
+            f'            <h2 class="post-card__title">{a["carte_titre"]}</h2>\n'
+            f'            <p class="post-card__excerpt">{a["extrait_liste"]}</p>\n'
+            "          </div>\n"
+            "        </a>\n")
+
+
+def carte_accueil(a, vedette, extrait):
+    return (f'        <a class="post-card{" post-card--featured" if vedette else ""}" href="article/{a["slug"]}">\n'
+            '          <div class="post-card__media">\n'
+            f'            <img src="{a["image"]}" alt="{a["image_alt"]}">\n'
+            "          </div>\n"
+            '          <div class="post-card__body">\n'
+            '            <div class="post-card__meta">\n'
+            f'              <span>{a["auteurs_affiches"]}</span>\n'
+            f'              <span>{a["temps_lecture"]}</span>\n'
+            "            </div>\n"
+            f'            <h3 class="post-card__title">{a["titre"]}</h3>\n'
+            f'            <p class="post-card__excerpt">{extrait}</p>\n'
+            "          </div>\n"
+            "        </a>\n")
+
+
+def remplacer_zone(fichier, debut, fin, contenu):
+    src = fichier.read_text(encoding="utf-8")
+    m = re.search(re.escape(debut) + r"(.*?)" + re.escape(fin), src, re.S)
+    if not m:
+        sys.exit(f"Zone introuvable dans {fichier.name}")
+    nouveau = src[: m.start(1)] + contenu + src[m.end(1):]
+    if nouveau != src:
+        fichier.write_text(nouveau, encoding="utf-8")
+
+
+def grille(fichier, liste):
+    contenu = "\n" + "\n".join(carte_liste(a) for a in sorted(liste, key=lambda a: cle_tri(a["slug"]))) + "\n"
+    remplacer_zone(fichier, '<div class="post-list">\n', "      </div>\n    </div>\n  </section>", contenu)
+
+
+# ------------------------------------------------------------------ main
+
+def main():
+    articles, equipe = charger()
+    publies = [a for a in articles.values() if a["publie"]]
+    gabarit = (RACINE / "_gabarits/article.html").read_text(encoding="utf-8")
+
+    # pages d'articles
+    for a in articles.values():
+        dest = RACINE / "article" / f"{a['slug']}.html"
+        if not a["publie"]:
+            if dest.exists():
+                dest.unlink()
+            continue
+        contenu = page_article(a, articles, gabarit)
+        # on garde le bloc SEO existant s'il y en a un : seo.py le régénère ensuite
+        if dest.exists():
+            ancien = dest.read_text(encoding="utf-8")
+            bloc = re.search(r"<!-- seo:debut -->.*?<!-- seo:fin -->\n", ancien, re.S)
+            if bloc:
+                contenu = contenu.replace("</title>\n", "</title>\n" + bloc.group(0), 1)
+        dest.write_text(contenu, encoding="utf-8")
+
+    # grilles
+    grille(RACINE / "tous-les-articles.html", publies)
+    grille(RACINE / "à-la-une.html", [a for a in publies if a.get("a_la_une")])
+    for slug in RUBRIQUES:
+        grille(RACINE / f"{slug}.html", [a for a in publies if any(k == slug for k, _ in a["categories"])])
+    for slug in equipe:
+        page = RACINE / f"{slug}.html"
+        if page.exists():
+            grille(page, [a for a in publies if slug in a["auteurs"]])
+
+    # accueil : 1 article en vedette + 3
+    acc = lire(CONTENU / "accueil.json")
+    choix = [s for s in acc["articles"] if s in articles and articles[s]["publie"]][:4]
+    cartes = []
+    for i, s in enumerate(choix):
+        a = articles[s]
+        extrait = acc.get("cartes", {}).get(s, {}).get("extrait") or a.get("chapo") or a["extrait_liste"]
+        cartes.append(carte_accueil(a, i == 0, extrait))
+    remplacer_zone(RACINE / "index.html", '<div class="articles-grid">\n',
+                   "      </div>\n\n      <div class=\"articles-section__actions\">", "\n".join(cartes))
+
+    print(f"{len(publies)} articles publiés générés.")
+
+
+if __name__ == "__main__":
+    main()
