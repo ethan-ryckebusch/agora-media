@@ -1079,6 +1079,81 @@ p { margin: 0; }
   .contact-block__title { font-size: 34px; }
 }
 
+/* ========================================================= Page 404 */
+
+.error-section {
+  background: var(--cream);
+  padding: 56px 0 56px;
+}
+
+.error-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 48px 32px 56px;
+  border-radius: 80px;
+  background: #ff5d2c;
+  color: var(--cream);
+  text-align: center;
+}
+
+.error-card__title {
+  font-family: var(--font-body);
+  font-weight: 700;
+  font-size: 64px;
+  line-height: 1.1;
+  color: var(--cream);
+}
+
+.error-card__code {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 10px;
+  font-family: var(--font-title);
+  font-weight: 800;
+  font-size: 240px;
+  line-height: 1;
+  color: var(--cream);
+}
+
+.error-card__bubble {
+  width: 200px;
+  height: auto;
+  margin-top: 34px;
+}
+.error-card__bubble text {
+  font-family: var(--font-title);
+  font-weight: 800;
+  font-size: 340px;
+  letter-spacing: -10px;
+}
+
+.error-card__text {
+  margin-top: 40px;
+  font-size: 38px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.error-card__btn {
+  margin-top: 22px;
+  padding: 16px 34px;
+  font-size: 26px;
+  border-radius: 12px;
+}
+
+@media (max-width: 640px) {
+  .error-section { padding: 28px 0; }
+  .error-card { padding: 36px 20px 40px; border-radius: 40px; }
+  .error-card__title { font-size: 40px; }
+  .error-card__code { font-size: 120px; gap: 8px; }
+  .error-card__bubble { width: 96px; margin-top: 14px; }
+  .error-card__text { margin-top: 24px; font-size: 22px; }
+  .error-card__btn { font-size: 18px; padding: 12px 24px; }
+}
+
 /* ================================================= Bannière de cookies
    (créée par assets/js/analytics.js)                                    */
 
