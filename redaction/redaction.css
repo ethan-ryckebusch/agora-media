@@ -245,3 +245,49 @@ p { margin: 0; }
 .r-alerte-carte { border: 2px solid var(--orange); margin-bottom: 24px; }
 .r-case--petite { font-weight: 500; font-size: 14px; }
 .r-case--petite input { width: 16px; height: 16px; }
+
+/* ------------------------------------------------- boîtes de dialogue */
+.r-dialogue {
+  width: min(520px, calc(100% - 32px));
+  padding: 28px;
+  border: 0;
+  border-radius: 30px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .3);
+}
+.r-dialogue::backdrop { background: rgba(26, 26, 26, .45); backdrop-filter: blur(2px); }
+.r-dialogue__titre { font-size: 24px; color: var(--orange); }
+.r-dialogue__texte { margin: 10px 0 4px; color: var(--gris); }
+.r-dialogue form { display: grid; gap: 14px; }
+.r-btn--danger { background: var(--rouge); }
+.r-btn--danger:hover { background: #a61e1e; }
+
+/* ---------------------------------------------------- choix de l'image */
+.r-fichier { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.r-fichier__input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.r-fichier__input:focus-visible + .r-btn { outline: 3px solid var(--teal); outline-offset: 2px; }
+.r-fichier__nom { color: var(--gris); font-size: 14px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r-fichier .r-btn { padding: 8px 16px; font-size: 14px; }
+
+/* ------------------------------------------------------------ sources */
+.r-sources { display: grid; gap: 14px; justify-items: start; }
+.r-source { width: 100%; }
+.r-source__tete { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.r-source__num { font-weight: 800; font-size: 14px; color: var(--gris); }
+.r-source__suppr {
+  width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--gris); font-size: 15px; cursor: pointer;
+}
+.r-source__suppr:hover { background: #fdecea; color: var(--rouge); }
+.r-zone--sources { min-height: 56px; padding: 14px 18px; }
+.r-zone--sources p { margin: 0 0 6px; }
+
+/* ---------------------------------------------------------- mon compte */
+.r-infos { display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; margin: 0; }
+.r-infos dt { font-weight: 800; color: var(--gris); }
+.r-infos dd { margin: 0; }
+@media (max-width: 760px) { .r-infos { grid-template-columns: 1fr; gap: 2px; } .r-infos dd { margin-bottom: 10px; } }
+
+.r-grille { align-items: start; }
+.r-grille.u-fin { align-items: end; }
