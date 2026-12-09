@@ -846,7 +846,8 @@
           return ligne(urlImage(p.article.image), texteBrut(p.article.titre),
             nomsAuteurs(p.article.auteurs) + ' · ' + (RUBRIQUES[p.article.rubrique] || ''),
             st, [h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Modifier'),
-              estChef() && p.pr ? h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire') : null], st.note);
+              estChef() && p.pr ? h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire') : null,
+              boutonSupprimer(p)], st.note);
         })) : h('p', { class: 'r-vide', text: 'Aucun article en cours.' }),
         h('h2', { class: 'r-section-titre', text: 'Publiés' }),
         publies.length ? h('div', { class: 'r-liste' }, publies.map(function (a) {
@@ -1020,6 +1021,30 @@
     return boite;
   }
 
+  /* Supprimer un article en cours (brouillon, en relecture, à corriger) : rien n'était en ligne. */
+  function boutonSupprimer(p) {
+    var bouton = h('button', { type: 'button', class: 'r-btn r-btn--rouge' }, 'Supprimer');
+    bouton.addEventListener('click', function () {
+      var titre = texteBrut(p.article.titre) || 'Sans titre';
+      var dejaEnLigne = (cache.articles || []).some(function (x) { return x.slug === p.article.slug; });
+      confirmer(dejaEnLigne ? 'Abandonner ces modifications ?' : 'Supprimer ce brouillon ?',
+        dejaEnLigne ? 'Les modifications en cours de « ' + titre + ' » seront supprimées. L’article déjà en ligne ne change pas.'
+          : '« ' + titre + ' » sera supprimé définitivement. Il n’a jamais été publié.',
+        'Supprimer', true).then(function (oui) {
+        if (!oui) return;
+        var j = session.jetons.redacteur;
+        occupe(bouton, (p.pr ? gh(j, 'PATCH', '/repos/' + DEPOT + '/pulls/' + p.pr.number, { state: 'closed' }) : Promise.resolve()).then(function () {
+          return gh(j, 'DELETE', '/repos/' + DEPOT + '/git/refs/heads/' + chemin(p.branche));
+        }).then(function () {
+          try { localStorage.removeItem(BROUILLON_LOCAL + session.compte + ':' + p.branche); } catch (e) { /* ignore */ }
+          toast(dejaEnLigne ? 'Modifications abandonnées ✔' : 'Brouillon supprimé ✔');
+          route();
+        }).catch(function (e) { toast(e.message, true); }));
+      });
+    });
+    return bouton;
+  }
+
   /* Dépublier / republier (rédac chef) : passe par une proposition validée aussitôt. */
   function boutonVisibilite(a) {
     var dep = a.publie === false;
@@ -1161,6 +1186,7 @@
     var minuteur;
     function surModif() {
       modifie = true;
+      window.onbeforeunload = function () { return 'Modifications non envoyées'; };
       clearTimeout(minuteur);
       minuteur = setTimeout(function () {
         try {
@@ -1172,7 +1198,7 @@
       }, 1500);
     }
     [titre, chapo, rubrique, tags, alt, legende, auteur1, auteur2].forEach(function (c) { c.addEventListener('input', surModif); c.addEventListener('change', surModif); });
-    window.onbeforeunload = function () { return modifie ? 'Modifications non envoyées' : undefined; };
+    window.onbeforeunload = null;   /* activé seulement dès la première modification */
 
     function construire(verifier) {
       var erreurs = [];
@@ -1246,6 +1272,7 @@
         });
       }).then(function () {
         modifie = false;
+        clearTimeout(minuteur);
         try { localStorage.removeItem(cleLocale); } catch (e) { /* ignore */ }
         window.onbeforeunload = null;
         toast(versRelecture ? 'Article envoyé en relecture ✔' : 'Brouillon enregistré ✔');
@@ -1748,6 +1775,8 @@
   /* ================================================================ routes */
 
   function route() {
+    /* une boîte de dialogue restée ouverte ne doit pas survivre à un changement d'écran */
+    document.querySelectorAll('dialog.r-dialogue[open]').forEach(function (d) { d.dispatchEvent(new Event('cancel')); });
     var hash = location.hash.replace(/^#\/?/, '');
     if (hash === 'installation') return vueInstallation();
     if (!session) return vueConnexion();
