@@ -62,6 +62,47 @@
     toastMinuteur = setTimeout(function () { t.hidden = true; }, erreur ? 8000 : 4000);
   }
 
+  /* Boîte de dialogue aux couleurs d'Agora (remplace les fenêtres du navigateur).
+     options : { titre, texte, champs: [{ cle, libelle, valeur, type, aide }], ok, annuler, danger, autre: { texte, valeur } }
+     Renvoie une promesse : { ok: true, valeurs } ou { ok: false } (ou { ok: 'autre' }). */
+  function dialogue(o) {
+    return new Promise(function (fin) {
+      var d = h('dialog', { class: 'r-dialogue', 'aria-labelledby': 'r-dialogue-titre' });
+      var champs = {};
+      var err = h('p', { class: 'r-erreur', role: 'alert' });
+      var form = h('form', { method: 'dialog', novalidate: true, onsubmit: function (e) {
+        e.preventDefault();
+        var valeurs = {};
+        Object.keys(champs).forEach(function (k) { valeurs[k] = champs[k].value.trim(); });
+        var msg = o.valider ? o.valider(valeurs) : null;
+        if (msg) { err.textContent = msg; return; }
+        fermer({ ok: true, valeurs: valeurs });
+      } },
+        h('h2', { class: 'r-dialogue__titre', id: 'r-dialogue-titre', text: o.titre }),
+        o.texte ? h('p', { class: 'r-dialogue__texte', text: o.texte }) : null,
+        (o.champs || []).map(function (c) {
+          var el = h('input', { type: c.type || 'text', value: c.valeur || '', autocomplete: 'off', spellcheck: 'false', placeholder: c.placeholder || null });
+          champs[c.cle] = el;
+          return champ(c.libelle, el, c.aide);
+        }),
+        err,
+        h('div', { class: 'r-actions r-actions--fin u-mt18' },
+          o.autre ? h('button', { type: 'button', class: 'r-btn r-btn--rouge', onclick: function () { fermer({ ok: 'autre' }); } }, o.autre) : null,
+          o.annuler === false ? null : h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () { fermer({ ok: false }); } }, o.annuler || 'Annuler'),
+          h('button', { type: 'submit', class: 'r-btn' + (o.danger ? ' r-btn--danger' : '') }, o.ok || 'Valider')));
+      d.appendChild(form);
+      d.addEventListener('cancel', function (e) { e.preventDefault(); fermer({ ok: false }); });
+      function fermer(r) { d.close(); d.remove(); fin(r); }
+      document.body.appendChild(d);
+      d.showModal();
+      var premier = form.querySelector('input') || form.querySelector('button[type="submit"]');
+      if (premier) premier.focus();
+    });
+  }
+  function confirmer(titre, texte, ok, danger) {
+    return dialogue({ titre: titre, texte: texte, ok: ok || 'Confirmer', danger: danger }).then(function (r) { return r.ok === true; });
+  }
+
   function champ(libelle, controle, aide) {
     return h('label', { class: 'r-champ' }, h('span', { text: libelle }), controle, aide ? h('small', { text: aide }) : null);
   }
@@ -453,6 +494,81 @@
 
   /* ================================================================ éditeur de texte */
 
+  /* Ajoute, modifie ou retire un lien sur le texte sélectionné. */
+  function dialogueLien(zone, surModif) {
+    var sel = window.getSelection();
+    var plage = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    if (!plage || !zone.contains(plage.commonAncestorContainer)) { toast('Place d’abord le curseur dans le texte.', true); return; }
+    var n = plage.commonAncestorContainer, lienExistant = null;
+    while (n && n !== zone) { if (n.nodeType === 1 && n.tagName === 'A') { lienExistant = n; break; } n = n.parentNode; }
+    var vide = plage.collapsed && !lienExistant;
+    var champs = [{ cle: 'url', libelle: 'Adresse du lien', valeur: lienExistant ? lienExistant.getAttribute('href') : 'https://', type: 'url', placeholder: 'https://…' }];
+    if (vide) champs.push({ cle: 'texte', libelle: 'Texte affiché', placeholder: 'ex. : selon Le Monde' });
+    dialogue({
+      titre: lienExistant ? 'Modifier le lien' : 'Ajouter un lien',
+      texte: vide ? null : (lienExistant ? null : 'Sur le texte : « ' + plage.toString().slice(0, 80) + ' »'),
+      champs: champs, ok: lienExistant ? 'Enregistrer' : 'Ajouter le lien', autre: lienExistant ? 'Retirer le lien' : null,
+      valider: function (v) {
+        if (!/^https?:\/\/[^\s.]+\.[^\s]+$/i.test(v.url)) return 'L’adresse doit commencer par https:// (ex. : https://www.vie-publique.fr/…).';
+        if (vide && !v.texte) return 'Indique le texte sur lequel cliquer.';
+        return null;
+      }
+    }).then(function (r) {
+      zone.focus();
+      sel.removeAllRanges();
+      if (lienExistant) { var pl = document.createRange(); pl.selectNodeContents(lienExistant); sel.addRange(pl); }
+      else sel.addRange(plage);
+      if (r.ok === 'autre') document.execCommand('unlink');
+      else if (r.ok === true) {
+        if (vide) document.execCommand('insertHTML', false, '<a href="' + esc(r.valeurs.url) + '">' + escTexte(r.valeurs.texte) + '</a>');
+        else document.execCommand('createLink', false, r.valeurs.url);
+      }
+      surModif();
+    });
+  }
+
+  /* Sources : une petite zone d'édition par source, autant que nécessaire. */
+  function listeSources(surModif) {
+    var conteneur = h('div', { class: 'r-sources' });
+    var items = [];
+    var bAjouter = h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () { ajouterSource('', true); surModif(); } }, '+ Ajouter une source');
+    conteneur.appendChild(bAjouter);
+    function numeroter() {
+      items.forEach(function (it, i) { it.num.textContent = 'Source ' + (i + 1); });
+    }
+    function ajouterSource(html, focus) {
+      var ed = editeur({ sources: true, libelle: 'Source', placeholder: 'NOM, année. Titre [en ligne]. Disponible sur : https://… [consulté le …].', surModif: surModif });
+      ed.charger(html);
+      var it = { ed: ed, num: h('span', { class: 'r-source__num' }) };
+      var suppr = h('button', { type: 'button', class: 'r-source__suppr', title: 'Supprimer cette source', 'aria-label': 'Supprimer cette source', onclick: function () {
+        conteneur.removeChild(it.el);
+        items.splice(items.indexOf(it), 1);
+        if (!items.length) ajouterSource('', false);
+        numeroter();
+        surModif();
+      } }, '✕');
+      it.el = h('div', { class: 'r-source' }, h('div', { class: 'r-source__tete' }, it.num, suppr), ed.element);
+      items.push(it);
+      conteneur.insertBefore(it.el, bAjouter);
+      numeroter();
+      if (focus) ed.zone.focus();
+    }
+    return {
+      element: conteneur,
+      html: function () {
+        return items.map(function (it) { return it.ed.html(); }).filter(Boolean).join('\n');
+      },
+      charger: function (html) {
+        items.forEach(function (it) { conteneur.removeChild(it.el); });
+        items = [];
+        var d = new DOMParser().parseFromString('<body>' + (html || '') + '</body>', 'text/html');
+        var paras = Array.prototype.filter.call(d.body.children, function (p) { return p.textContent.trim(); });
+        paras.forEach(function (p) { ajouterSource(p.outerHTML, false); });
+        if (!items.length) ajouterSource('', false);
+      }
+    };
+  }
+
   function editeur(options) {
     var zone = h('div', { class: 'r-zone' + (options.sources ? ' r-zone--sources' : ''), contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': options.libelle, 'data-placeholder': options.placeholder || '' });
     var boutons = [];
@@ -491,25 +607,9 @@
     }
     ajouter(barre, [
       h('span', { class: 'r-sep' }),
-      outil('Lien', 'Lien vers un site externe', function () {
-        var url = window.prompt('Adresse du lien (https://…) :', 'https://');
-        if (url && /^https?:\/\/\S+$/i.test(url.trim())) document.execCommand('createLink', false, url.trim());
-        else if (url) toast('Adresse invalide : elle doit commencer par https://', true);
-      })
+      outil('Lien', 'Ajouter ou modifier un lien', function () { dialogueLien(zone, options.surModif); })
     ]);
-    if (!options.sources && options.articles) {
-      var choix = h('select', { class: 'r-outil', title: 'Lien vers un article Agora', 'aria-label': 'Lien vers un article Agora', onchange: function () {
-        if (!choix.value) return;
-        zone.focus();
-        var sel = window.getSelection();
-        if (sel.isCollapsed) document.execCommand('insertText', false, choix.selectedOptions[0].textContent);
-        document.execCommand('createLink', false, choix.value);
-        choix.value = '';
-        options.surModif();
-      } }, h('option', { value: '' }, 'Lien Agora…'), options.articles.map(function (a) { return h('option', { value: a.slug }, a.titre.replace(/<[^>]+>/g, '')); }));
-      ajouter(barre, choix);
-    }
-    ajouter(barre, [
+    if (!options.sources) ajouter(barre, [
       h('span', { class: 'r-sep' }),
       outil('↶', 'Annuler (⌘Z)', function () { document.execCommand('undo'); }),
       outil('↷', 'Rétablir (⇧⌘Z)', function () { document.execCommand('redo'); })
@@ -540,7 +640,8 @@
       element: h('div', { class: 'r-editeur' }, barre, zone),
       zone: zone,
       html: function () {
-        return blocsVersHtml(nettoyerVersBlocs(zone, options.sources ? { ul: false } : null), options.sources ? '        ' : '      ');
+        var html = blocsVersHtml(nettoyerVersBlocs(zone, options.sources ? { ul: false } : null), options.sources ? '        ' : '      ');
+        return options.sources ? html.split('\n\n').join('\n') : html;
       },
       charger: function (html) { htmlVersZone(html || '', zone); }
     };
@@ -551,7 +652,7 @@
   function traiterImage(fichier, cadrage) {
     return new Promise(function (ok, ko) {
       if (!/^image\/(jpeg|png|webp|avif|gif)$/.test(fichier.type)) return ko(new Error('Format d’image non accepté (JPEG, PNG, WebP ou AVIF).'));
-      if (fichier.size > 25 * 1024 * 1024) return ko(new Error('Image trop lourde (25 Mo maximum).'));
+      if (fichier.size > 10 * 1024 * 1024) return ko(new Error('Image trop lourde : 10 Mo maximum. Réduis-la ou choisis-en une autre.'));
       var url = URL.createObjectURL(fichier);
       var img = new Image();
       img.onload = function () {
@@ -686,6 +787,7 @@
       });
     }).then(function (s) {
       session = s;
+      session.email = String(email).indexOf('@') > 0 ? normaliserEmail(email) : null;
       dernierGeste = Date.now();
       return chargerEquipe(true);
     });
@@ -822,13 +924,68 @@
       } }, courriel,
         h('div', { class: 'r-grille' }, champ('Nouveau mot de passe', nouveau, (estChef() ? '14' : '12') + ' caractères minimum, avec minuscules, majuscules, chiffres ou symboles. Une phrase de 20 caractères ou plus fonctionne aussi.'), champ('Confirme-le', confirmation)),
         err, h('div', { class: 'r-actions u-mt18' }, b, plusTard, etat));
-      afficher(h('div', { class: 'r-carte' },
-        h('h1', { class: 'r-titre-page', text: premiere ? 'Choisis ton mot de passe' : 'Changer mon mot de passe' }),
-        h('p', { class: 'r-sous-titre', text: premiere ? 'Tu t’es connecté·e avec un mot de passe provisoire. Choisis maintenant le tien.' : 'Ton nouveau mot de passe remplacera l’actuel.' }),
-        enCours ? h('div', { class: 'r-alerte u-mb16' }, 'Un changement de mot de passe est déjà en attente de validation. Tu peux en demander un autre : c’est le dernier validé qui comptera.') : null,
-        form));
-      nouveau.focus();
+      var carteMdp = h('div', { class: 'r-carte' },
+        premiere ? h('h1', { class: 'r-titre-page', text: 'Choisis ton mot de passe' }) : h('h2', { class: 'r-section-titre u-mt0', text: 'Changer mon mot de passe' }),
+        h('p', { class: 'r-sous-titre', text: premiere ? 'Tu t’es connecté·e avec un mot de passe provisoire. Choisis maintenant le tien.' : 'Ton nouveau mot de passe remplacera l’actuel.' + (estChef() ? '' : ' Un rédacteur en chef devra valider le changement.') }),
+        enCours ? h('div', { class: 'r-alerte u-mb16' }, 'Un changement est déjà en attente de validation. Tu peux en demander un autre : c’est le dernier validé qui comptera.') : null,
+        form);
+      if (premiere) { afficher(carteMdp); nouveau.focus(); return; }
+      var membre = session.auteur && cache.equipe && cache.equipe[session.auteur];
+      afficher(
+        h('h1', { class: 'r-titre-page', text: 'Mon compte' }),
+        h('p', { class: 'r-sous-titre', text: 'Tes informations de connexion.' }),
+        h('div', { class: 'r-carte' },
+          h('dl', { class: 'r-infos' },
+            h('dt', { text: 'Nom' }), h('dd', { text: session.nom }),
+            h('dt', { text: 'Rôle' }), h('dd', { text: ROLES[session.role] }),
+            h('dt', { text: 'Adresse de connexion' }), h('dd', { text: session.email || 'Ancien identifiant : pense à enregistrer ton adresse e-mail ci-dessous.' }),
+            h('dt', { text: 'Page rédacteur' }), h('dd', null, membre ? h('a', { href: new URL('../' + session.auteur, location.href).href, target: '_blank', rel: 'noopener' }, membre.nom + ' sur agora-media.fr') : 'Aucune (tu ne signes pas d’articles)'))),
+        carteMdp,
+        carteEmail());
+      return;
     }).catch(erreurVue);
+  }
+
+  /* Déplace l'accès vers une nouvelle adresse e-mail. Rédac chef : immédiat ; rédacteur : à valider. */
+  function changerEmail(email, surEtape) {
+    var nouvelId, branche = 'redaction/mdp-' + session.compte + '-' + Date.now().toString(36);
+    return idCompte(email).then(function (x) {
+      nouvelId = x;
+      if (nouvelId === session.compte) throw new Error('C’est déjà ton adresse de connexion.');
+      return lireJSON(session.jetons.redacteur, CHEMIN_COMPTES);
+    }).then(function (cc) {
+      if (cc.comptes[nouvelId]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
+      if (!cc.comptes[session.compte]) throw new Error('Ton compte est introuvable.');
+      cc.comptes[nouvelId] = cc.comptes[session.compte];
+      delete cc.comptes[session.compte];
+      var message = 'adresse de connexion de ' + session.nom + ' modifiée';
+      if (estChef()) return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], message, surEtape).then(function () { return true; });
+      return commit(session.jetons.redacteur, branche, [{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'Équipe : ' + message).then(function () {
+        return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: 'Équipe : ' + message, head: branche, base: 'main', body: session.nom + ' a demandé à changer son adresse de connexion.' });
+      }).then(function () { return false; });
+    }).then(function (actif) {
+      if (actif) { session.compte = nouvelId; session.ancienIdentifiant = false; session.email = email; }
+      return actif;
+    });
+  }
+
+  function carteEmail() {
+    var champEmail = h('input', { type: 'email', autocomplete: 'email', autocapitalize: 'none', spellcheck: 'false' });
+    var b = h('button', { type: 'button', class: 'r-btn' }, 'Changer mon adresse');
+    var carte = h('div', { class: 'r-carte' },
+      h('h2', { class: 'r-section-titre u-mt0', text: 'Changer mon adresse e-mail' }),
+      h('p', { class: 'r-aide u-mb12', text: 'L’adresse avec laquelle tu te connectes. Ton mot de passe ne change pas. L’adresse n’est jamais publiée.' + (estChef() ? '' : ' Un rédacteur en chef devra valider le changement.') }),
+      h('div', { class: 'r-grille u-fin' }, champ('Nouvelle adresse e-mail', champEmail), h('div', null, b)));
+    b.addEventListener('click', function () {
+      var email = normaliserEmail(champEmail.value);
+      if (!EMAIL.test(email)) { toast('Adresse e-mail invalide.', true); return; }
+      occupe(b, changerEmail(email, function (m) { b.textContent = m; }).then(function (actif) {
+        champEmail.value = '';
+        toast(actif ? 'C’est enregistré ✔ Connecte-toi désormais avec ' + email + '.' : 'Demande envoyée ✔ Elle sera active après validation par un rédacteur en chef.');
+        if (actif) route();
+      }).catch(function (e) { toast(e.message, true); }));
+    });
+    return carte;
   }
 
   /* Compte créé avec un ancien identifiant : on le rattache à l'adresse e-mail. */
@@ -869,7 +1026,12 @@
     var bouton = h('button', { type: 'button', class: dep ? 'r-btn r-btn--clair' : 'r-btn r-btn--rouge' }, dep ? 'Republier' : 'Dépublier');
     bouton.addEventListener('click', function () {
       var titre = texteBrut(a.titre);
-      if (!window.confirm(dep ? 'Remettre « ' + titre + ' » en ligne ?' : 'Retirer « ' + titre + ' » du site ? Il disparaîtra des grilles et sa page ne sera plus accessible. Tu pourras le republier plus tard.')) return;
+      confirmer(dep ? 'Remettre cet article en ligne ?' : 'Retirer cet article du site ?',
+        dep ? '« ' + titre + ' » réapparaîtra sur le site d’ici 1 à 2 minutes.' : '« ' + titre + ' » disparaîtra des grilles et sa page ne sera plus accessible. Tu pourras le republier plus tard.',
+        dep ? 'Republier' : 'Dépublier', !dep).then(function (oui) { if (oui) lancer(); });
+    });
+    function lancer() {
+      var titre = texteBrut(a.titre);
       var d = JSON.parse(JSON.stringify(a));
       var slug = d.slug; delete d.slug;
       d.publie = dep;
@@ -884,7 +1046,7 @@
         cache.articles = null;
         route();
       }).catch(function (e) { toast(e.message, true); }));
-    });
+    }
     return bouton;
   }
 
@@ -938,31 +1100,44 @@
     var auteur1 = choixAuteur(a.auteurs[0], false);
     var auteur2 = choixAuteur(a.auteurs[1], true);
     var tags = h('input', { type: 'text', value: (a.tags || []).map(texteBrut).join(', ') });
-    var une = h('input', { type: 'checkbox', checked: !!a.a_la_une });
     var alt = h('input', { type: 'text', maxlength: '200', value: texteBrut(a.image_alt) });
     var legende = h('input', { type: 'text', maxlength: '160', value: texteBrut(a.image_legende || '') });
     var cadrage = h('select', null, ['haut', 'centre', 'bas'].map(function (c) { return h('option', { value: c, selected: c === 'centre' }, c === 'centre' ? 'Centre' : c === 'haut' ? 'Haut' : 'Bas'); }));
     var apercuImg = h('div', { class: 'r-image__apercu' }, a.image ? h('img', { src: urlImage(a.image), alt: '' }) : 'Aucune image');
-    var fichier = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/avif' });
+    var fichier = h('input', { type: 'file', id: 'r-fichier', class: 'r-fichier__input', accept: 'image/jpeg,image/png,image/webp,image/avif' });
+    var nomFichier = h('span', { class: 'r-fichier__nom', text: a.image ? 'Image actuelle' : 'Aucune image choisie' });
+    var boutonChoisir = h('label', { class: 'r-btn r-btn--clair', for: 'r-fichier' }, a.image ? 'Changer l’image' : 'Choisir une image');
+    var bRetirer = h('button', { type: 'button', class: 'r-btn r-btn--rouge', hidden: true }, 'Retirer');
     var infoImg = h('p', { class: 'r-aide' });
     var dernierFichier = null;
+    function retirerImage() {
+      imageNouvelle = null; dernierFichier = null; fichier.value = '';
+      vider(apercuImg).appendChild(a.image ? h('img', { src: urlImage(a.image), alt: '' }) : document.createTextNode('Aucune image'));
+      nomFichier.textContent = a.image ? 'Image actuelle' : 'Aucune image choisie';
+      infoImg.textContent = '';
+      bRetirer.hidden = true;
+      surModif();
+    }
+    bRetirer.addEventListener('click', retirerImage);
     function chargerImage() {
       if (!dernierFichier) return;
       traiterImage(dernierFichier, cadrage.value).then(function (r) {
         imageNouvelle = r;
         vider(apercuImg).appendChild(h('img', { src: r.url, alt: '' }));
+        nomFichier.textContent = dernierFichier.name;
+        bRetirer.hidden = false;
         infoImg.textContent = 'Recadrée en 4:3 et compressée (' + r.largeur + '×' + r.hauteur + ').' + (r.petite ? ' ⚠️ Image un peu petite : Google préfère 1 200 px de large minimum.' : '');
         surModif();
-      }).catch(function (e) { toast(e.message, true); });
+      }).catch(function (e) { toast(e.message, true); fichier.value = ''; dernierFichier = null; });
     }
-    fichier.addEventListener('change', function () { dernierFichier = fichier.files[0]; chargerImage(); });
+    fichier.addEventListener('change', function () { if (fichier.files[0]) { dernierFichier = fichier.files[0]; chargerImage(); } });
     cadrage.addEventListener('change', chargerImage);
 
     var anciens = !a.figure_auto && ctx.existant;
-    var corps = editeur({ libelle: 'Corps de l’article', placeholder: 'Écris ton article ici…', articles: ctx.articles.filter(function (x) { return x.publie !== false && x.slug !== a.slug; }), surModif: surModif });
+    var corps = editeur({ libelle: 'Corps de l’article', placeholder: 'Écris ton article ici…', surModif: surModif });
     corps.charger(a.corps);
     var sourcesHtml = (a.sources || '').replace(/^\s*<p><strong>Sources :<\/strong><\/p>\n?/, '');
-    var sources = editeur({ sources: true, libelle: 'Sources', placeholder: 'NOM, Prénom, année. Titre [en ligne]. Disponible sur : https://… [consulté le …].', surModif: surModif });
+    var sources = listeSources(surModif);
     sources.charger(sourcesHtml);
 
     var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
@@ -973,12 +1148,13 @@
       var local = JSON.parse(localStorage.getItem(cleLocale) || 'null');
       if (local && local.base === origine && local.donnees) {
         setTimeout(function () {
-          if (window.confirm('Une version non envoyée de cet article a été retrouvée sur cet appareil (' + new Date(local.date).toLocaleString('fr-FR') + '). La restaurer ?')) {
+          confirmer('Reprendre là où tu t’étais arrêté·e ?', 'Une version non envoyée de cet article a été retrouvée sur cet appareil (' + new Date(local.date).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' }) + ').', 'Restaurer').then(function (oui) {
+            if (!oui) return;
             var d = local.donnees;
-            titre.value = d.titre; chapo.value = d.chapo; rubrique.value = d.rubrique; tags.value = d.tags; une.checked = d.une;
+            titre.value = d.titre; chapo.value = d.chapo; rubrique.value = d.rubrique; tags.value = d.tags;
             alt.value = d.alt; legende.value = d.legende; auteur1.value = d.auteur1; auteur2.value = d.auteur2;
             corps.charger(d.corps); sources.charger(d.sources);
-          }
+          });
         }, 50);
       }
     } catch (e) { /* stockage indisponible */ }
@@ -989,13 +1165,13 @@
       minuteur = setTimeout(function () {
         try {
           localStorage.setItem(cleLocale, JSON.stringify({ base: origine, date: Date.now(), donnees: {
-            titre: titre.value, chapo: chapo.value, rubrique: rubrique.value, tags: tags.value, une: une.checked,
+            titre: titre.value, chapo: chapo.value, rubrique: rubrique.value, tags: tags.value,
             alt: alt.value, legende: legende.value, auteur1: auteur1.value, auteur2: auteur2.value, corps: corps.html(), sources: sources.html() } }));
           etat.textContent = 'Sauvegardé sur cet appareil à ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + '.';
         } catch (e) { /* ignore */ }
       }, 1500);
     }
-    [titre, chapo, rubrique, tags, une, alt, legende, auteur1, auteur2].forEach(function (c) { c.addEventListener('input', surModif); c.addEventListener('change', surModif); });
+    [titre, chapo, rubrique, tags, alt, legende, auteur1, auteur2].forEach(function (c) { c.addEventListener('input', surModif); c.addEventListener('change', surModif); });
     window.onbeforeunload = function () { return modifie ? 'Modifications non envoyées' : undefined; };
 
     function construire(verifier) {
@@ -1020,7 +1196,7 @@
       n.rubrique = rubrique.value;
       n.auteurs = [auteur1.value].concat(auteur2.value ? [auteur2.value] : []);
       n.tags = tags.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 8).map(esc);
-      n.a_la_une = une.checked;
+      n.a_la_une = !!a.a_la_une;
       n.corps = c;
       var s = sources.html();
       n.sources = s ? '        <p><strong>Sources :</strong></p>\n' + s : null;
@@ -1109,15 +1285,16 @@
         h('div', { class: 'u-mt18' }, champ('Chapô', chapo, 'Le résumé accrocheur affiché dans les cartes d’articles et dans Google (2 à 4 phrases).')),
         h('div', { class: 'r-grille r-grille--3 u-mt18' },
           champ('Rubrique', rubrique), champ('Rédacteur', auteur1), champ('Co-rédacteur (facultatif)', auteur2)),
-        h('div', { class: 'r-grille u-mt18 u-fin' },
-          champ('Mots-clés', tags, 'Séparés par des virgules, 8 maximum (ex. : Élections, Assemblée nationale).'),
-          h('label', { class: 'r-case' }, une, 'Mettre « À la une »'))),
+        h('div', { class: 'u-mt18' },
+          champ('Mots-clés', tags, 'Séparés par des virgules, 8 maximum (ex. : Élections, Assemblée nationale).'))),
       h('div', { class: 'r-carte' },
         h('h2', { class: 'r-section-titre u-mt0', text: 'Image' }),
         anciens ? h('p', { class: 'r-aide', text: 'Pour cet article déjà publié, l’image dans le texte reste celle d’origine ; tu peux changer l’image des cartes ci-dessous.' }) : null,
         h('div', { class: 'r-image' }, apercuImg,
           h('div', { class: 'u-pile' },
-            champ('Fichier', fichier, 'JPEG, PNG, WebP ou AVIF. Elle sera recadrée en 4:3 et compressée automatiquement.'),
+            h('div', { class: 'r-champ' }, h('span', { text: 'Fichier' }),
+              h('div', { class: 'r-fichier' }, fichier, boutonChoisir, nomFichier, bRetirer),
+              h('small', { text: 'JPEG, PNG, WebP ou AVIF, 10 Mo maximum. Elle sera recadrée en 4:3 et compressée automatiquement.' })),
             champ('Cadrage', cadrage),
             infoImg,
             champ('Description de l’image (obligatoire)', alt, 'Ce que montre l’image, pour les personnes malvoyantes et pour Google.'),
@@ -1127,7 +1304,7 @@
         h('p', { class: 'r-aide u-mb12', text: '« Titre » pour une grande partie, « Partie » pour une sous-partie, « Corps » pour le texte. L’image se place automatiquement après le premier paragraphe.' }),
         corps.element,
         h('h2', { class: 'r-section-titre', text: 'Sources' }),
-        h('p', { class: 'r-aide u-mb12', text: 'Une source par paragraphe, au format : NOM, année. Titre [en ligne]. Disponible sur : adresse [consulté le …].' }),
+        h('p', { class: 'r-aide u-mb12', text: 'Une source par case, au format : NOM, année. Titre [en ligne]. Disponible sur : adresse [consulté le …]. Ajoute autant de cases que nécessaire.' }),
         sources.element),
       err,
       h('div', { class: 'r-carte r-actions r-actions--fin u-collant' }, etat, bBrouillon, bApercu, bEnvoyer));
@@ -1215,13 +1392,15 @@
       if (!p) throw new Error('Cette proposition n’existe plus (déjà publiée ou refusée).');
       var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
       var bPublier = h('button', { type: 'button', class: 'r-btn r-btn--vert', onclick: function () {
-        if (!window.confirm('Publier maintenant sur agora-media.fr ?')) return;
+        confirmer(p.type === 'equipe' ? 'Valider ce changement ?' : 'Publier cet article ?', p.type === 'equipe' ? 'Le changement prendra effet d’ici une minute.' : 'Il sera en ligne sur agora-media.fr d’ici 1 à 2 minutes.', p.type === 'equipe' ? 'Valider' : 'Publier').then(function (oui) { if (oui) go(); });
+        function go() {
         occupe(bPublier, publier(p, function (m) { etat.textContent = m; }).then(function () {
           etat.textContent = '';
           toast('Publié ✔ Le site sera à jour dans 1 à 2 minutes.');
           cache.articles = null;
           location.hash = '#/relecture';
         }).catch(function (e) { etat.textContent = ''; toast(e.message, true); }));
+        }
       } }, p.type === 'equipe' ? 'Valider' : 'Publier');
       var remarque = h('textarea', { rows: '3', placeholder: 'Ce qui doit être corrigé…' });
       var bCorriger = h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () {
@@ -1232,10 +1411,12 @@
         }).catch(function (e) { toast(e.message, true); }));
       } }, 'Demander des corrections');
       var bRefuser = h('button', { type: 'button', class: 'r-btn r-btn--rouge', onclick: function () {
-        if (!window.confirm('Refuser et supprimer définitivement cette proposition ?')) return;
+        confirmer('Refuser cette proposition ?', 'Elle sera supprimée définitivement.', 'Refuser', true).then(function (oui) { if (oui) go(); });
+        function go() {
         occupe(bRefuser, gh(session.jetons.redacteur, 'PATCH', '/repos/' + DEPOT + '/pulls/' + p.pr.number, { state: 'closed' }).then(function () {
           return gh(session.jetons.redacteur, 'DELETE', '/repos/' + DEPOT + '/git/refs/heads/' + chemin(p.branche));
         }).then(function () { toast('Proposition refusée.'); location.hash = '#/relecture'; }).catch(function (e) { toast(e.message, true); }));
+        }
       } }, 'Refuser');
 
       var contenu;
@@ -1276,7 +1457,7 @@
       afficher(
         h('a', { href: '#/relecture', class: 'r-aide' }, '← À relire'),
         h('h1', { class: 'r-titre-page u-mt10', text: p.type === 'article' ? texteBrut(p.article.titre) : p.pr.title }),
-        h('p', { class: 'r-sous-titre' }, p.type === 'article' ? (nomsAuteurs(p.article.auteurs) + ' · ' + RUBRIQUES[p.article.rubrique] + (p.article.a_la_une ? ' · À la une' : '') + ' · ') : '',
+        h('p', { class: 'r-sous-titre' }, p.type === 'article' ? (nomsAuteurs(p.article.auteurs) + ' · ' + RUBRIQUES[p.article.rubrique] +  ' · ') : '',
           h('a', { href: p.pr.html_url, target: '_blank', rel: 'noopener' }, 'voir sur GitHub')),
         contenu,
         h('div', { class: 'r-carte u-mt24' },
@@ -1385,13 +1566,14 @@
         var c = comptes.comptes[id];
         if (quoi === 'supprimer') {
           if (id === session.compte) { toast('Tu ne peux pas supprimer ton propre compte.', true); return; }
-          if (!window.confirm('Supprimer l’accès de ' + c.nom + ' ? Ses articles restent en ligne.')) return;
+          confirmer('Supprimer l’accès de ' + c.nom + ' ?', 'Ses articles restent en ligne.', 'Supprimer', true).then(function (oui) { if (!oui) return;
           occupe(bouton, lireJSON(session.jetons.redacteur, CHEMIN_COMPTES).then(function (cc) {
             delete cc.comptes[id];
             return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'retrait de ' + c.nom, function (m) { etat.textContent = m; });
           }).then(function () { toast('Accès supprimé ✔'); route(); }).catch(function (e) { toast(e.message, true); }));
+          });
         } else {
-          if (!window.confirm('Générer un nouveau mot de passe pour ' + c.nom + ' ? L’ancien ne fonctionnera plus.')) return;
+          confirmer('Nouveau mot de passe pour ' + c.nom + ' ?', 'L’ancien ne fonctionnera plus.', 'Générer').then(function (oui) { if (!oui) return;
           var mdp = genererMotDePasse();
           occupe(bouton, Promise.all([fabriquerCoffre(mdp, clesPourRole(c.role)), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES)]).then(function (r) {
             var cc = r[1];
@@ -1400,6 +1582,7 @@
             comptes.comptes[id] = cc.comptes[id];
             return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'nouveau mot de passe pour ' + c.nom, function (m) { etat.textContent = m; });
           }).then(function () { montrerSecret(c.nom, 'celle avec laquelle ' + c.nom + ' se connecte déjà', mdp); toast('Nouveau mot de passe créé ✔'); }).catch(function (e) { toast(e.message, true); }));
+          });
         }
       }
 
@@ -1577,7 +1760,7 @@
     nav.querySelectorAll('a').forEach(function (a) { a.removeAttribute('aria-current'); if (a.getAttribute('href') === '#/' + hash.split('/')[0] || (hash === '' && a.getAttribute('href') === '#/')) a.setAttribute('aria-current', 'page'); });
     window.onbeforeunload = null;
     var p = hash.split('/');
-    if (p[0] === 'mot-de-passe') return vueMotDePasse(false);
+    if (p[0] === 'compte' || p[0] === 'mot-de-passe') return vueMotDePasse(false);
     if (session.provisoire && !session.reporte) return vueMotDePasse(true);
     if (p[0] === 'nouveau') return vueEditer(null);
     if (p[0] === 'editer') return vueEditer(p.slice(1).join('/'));
@@ -1586,8 +1769,21 @@
     if (p[0] === 'equipe') return vueEquipe();
     return vueTableau();
   }
+  var hashPrecedent = location.hash, retourEnCours = false;
   window.addEventListener('hashchange', function () {
-    if (window.onbeforeunload && !window.confirm('Quitter sans envoyer tes modifications ? (Elles restent sauvegardées sur cet appareil.)')) return;
+    if (retourEnCours) { retourEnCours = false; return; }
+    if (window.onbeforeunload) {
+      var voulu = location.hash;
+      retourEnCours = true;
+      location.hash = hashPrecedent;
+      confirmer('Quitter l’éditeur ?', 'Tes modifications non envoyées restent sauvegardées sur cet appareil.', 'Quitter').then(function (oui) {
+        if (!oui) return;
+        window.onbeforeunload = null;
+        location.hash = voulu;
+      });
+      return;
+    }
+    hashPrecedent = location.hash;
     route();
   });
   route();
