@@ -1078,3 +1078,76 @@ p { margin: 0; }
   .contact-block { padding: 40px 24px; }
   .contact-block__title { font-size: 34px; }
 }
+
+/* ================================================= Bannière de cookies
+   (créée par assets/js/analytics.js)                                    */
+
+.cookies {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.cookies__inner {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 760px;
+  padding: 22px 26px;
+  border-radius: var(--radius-card);
+  background: var(--cream);
+  color: var(--ink);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .25);
+  border: 2px solid var(--orange);
+}
+
+.cookies__titre {
+  font-family: var(--font-title);
+  font-weight: 800;
+  font-size: 20px;
+  line-height: 1.2;
+  color: var(--orange);
+}
+
+.cookies__texte {
+  margin-top: 8px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.cookies__texte a { color: var(--ink); text-decoration: underline; }
+.cookies__texte a:hover { color: var(--orange); }
+
+.cookies__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+/* Refuser et Accepter ont exactement le même poids visuel (exigence CNIL). */
+.cookies__btn {
+  min-width: 140px;
+  padding: 10px 22px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--orange);
+  color: var(--cream);
+  font-family: var(--font-title);
+  font-weight: 800;
+  font-size: 16px;
+  cursor: pointer;
+  transition: background-color .3s ease;
+}
+.cookies__btn:hover { background: #e63f1c; }
+.cookies__btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+  .cookies { left: 8px; right: 8px; bottom: 8px; }
+  .cookies__inner { padding: 18px; border-radius: 20px; }
+  .cookies__btn { flex: 1; min-width: 0; }
+}

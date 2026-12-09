@@ -1,5 +1,15 @@
 /* Agora — comportements partagés : menu mobile et carrousel des dernières vidéos. */
 
+/* -------------------------------------- Adresses sans « .html » dans la barre
+   Le site est servi sans extension (agora-media.fr/contact). Si un visiteur
+   arrive par une ancienne adresse en .html, on la nettoie sans recharger.    */
+(function () {
+  var p = location.pathname;
+  if (location.protocol === 'file:' || !/\.html$/.test(p) || !window.history || !history.replaceState) return;
+  var propre = p.replace(/(^|\/)index\.html$/, '$1').replace(/\.html$/, '');
+  history.replaceState(null, '', propre + location.search + location.hash);
+})();
+
 /* ------------------------------------------------ Menu de navigation mobile */
 (function () {
   var toggle = document.querySelector('.nav-toggle');
@@ -51,11 +61,17 @@
     return url.indexOf('watch?v=') > -1 ? url.split('watch?v=')[1] : url.split('/').pop();
   }
 
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
   function thumbnails() {
     return videos.map(function (item) {
       var id = videoIdOf(item.link);
-      return '<div class="shorts__item" data-videoid="' + id + '" title="' + item.title + '">' +
-        '<img src="https://i.ytimg.com/vi/' + id + '/hqdefault.jpg" alt="' + item.title + '" />' +
+      return '<div class="shorts__item" data-videoid="' + id + '" title="' + esc(item.title) + '">' +
+        '<img src="https://i.ytimg.com/vi/' + id + '/hqdefault.jpg" alt="' + esc(item.title) + '" />' +
         '<div class="shorts__play"></div></div>';
     }).join('');
   }

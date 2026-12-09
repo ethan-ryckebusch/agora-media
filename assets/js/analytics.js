@@ -1,16 +1,121 @@
-const ID_MESURE = 'G-3ZYEELQH3P';
+/* Agora — consentement aux cookies et mesure d'audience (Google Analytics 4).
 
-// Ne se déclenche ni en local, ni tant que l'identifiant n'est pas renseigné.
-if (ID_MESURE.indexOf('XXXX') === -1 && location.protocol !== 'file:' &&
-    !/^(localhost|127\.|192\.168\.)/.test(location.hostname)) {
+   Conforme aux recommandations de la CNIL :
+   - aucun cookie de mesure n'est déposé avant un clic sur « Accepter » ;
+   - « Refuser » est aussi visible et aussi simple que « Accepter » ;
+   - le choix est redemandé au bout de 6 mois ;
+   - les cookies Google Analytics expirent au bout de 13 mois maximum ;
+   - le choix peut être modifié à tout moment via « Gestion des cookies »
+     (lien ajouté dans le pied de page).                                      */
+(function () {
+  var ID_MESURE = 'G-3ZYEELQH3P';
+  var CLE = 'agora-consentement';
+  var DUREE_CHOIX = 1000 * 60 * 60 * 24 * 182;   // 6 mois
+  var DUREE_COOKIES = 60 * 60 * 24 * 390;         // 13 mois, en secondes
+  var EN_LOCAL = location.protocol === 'file:' ||
+    /^(localhost|127\.|192\.168\.|\[::1\])/.test(location.hostname);
 
-  const s = document.createElement('script');
-  s.async = true;
-  s.src = 'https://www.googletagmanager.com/gtag/js?id=' + ID_MESURE;
-  document.head.appendChild(s);
+  function lireChoix() {
+    try {
+      var c = JSON.parse(localStorage.getItem(CLE));
+      if (c && (c.choix === 'oui' || c.choix === 'non') && Date.now() - c.date < DUREE_CHOIX) return c.choix;
+    } catch (e) {}
+    return null;
+  }
 
-  window.dataLayer = window.dataLayer || [];
-  window.gtag = function () { window.dataLayer.push(arguments); };
-  gtag('js', new Date());
-  gtag('config', ID_MESURE, { anonymize_ip: true });
-}
+  function enregistrer(choix) {
+    try { localStorage.setItem(CLE, JSON.stringify({ choix: choix, date: Date.now() })); } catch (e) {}
+  }
+
+  var gaCharge = false;
+  function chargerAnalytics() {
+    if (gaCharge || EN_LOCAL) return;
+    gaCharge = true;
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function () { window.dataLayer.push(arguments); };
+    gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
+    gtag('js', new Date());
+    gtag('config', ID_MESURE, { anonymize_ip: true, cookie_expires: DUREE_COOKIES });
+    var s = document.createElement('script');
+    s.async = true;
+    s.src = 'https://www.googletagmanager.com/gtag/js?id=' + ID_MESURE;
+    document.head.appendChild(s);
+  }
+
+  function effacerCookiesGA() {
+    var domaines = ['', location.hostname, '.' + location.hostname.replace(/^www\./, '')];
+    document.cookie.split(';').forEach(function (c) {
+      var nom = c.split('=')[0].trim();
+      if (/^_ga/.test(nom) || nom === '_gid') {
+        domaines.forEach(function (d) {
+          document.cookie = nom + '=; Max-Age=0; path=/' + (d ? '; domain=' + d : '');
+        });
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------ bannière */
+  var banniere = null;
+
+  function fermer() {
+    if (banniere) { banniere.remove(); banniere = null; }
+  }
+
+  function decider(choix) {
+    var avant = lireChoix();
+    enregistrer(choix);
+    fermer();
+    if (choix === 'oui') {
+      chargerAnalytics();
+    } else {
+      effacerCookiesGA();
+      if (avant === 'oui' && gaCharge) location.reload();   // décharge GA déjà actif
+    }
+  }
+
+  function afficher() {
+    if (banniere) return;
+    banniere = document.createElement('div');
+    banniere.className = 'cookies';
+    banniere.setAttribute('role', 'dialog');
+    banniere.setAttribute('aria-live', 'polite');
+    banniere.setAttribute('aria-labelledby', 'cookies-titre');
+    banniere.innerHTML =
+      '<div class="cookies__inner">' +
+        '<p class="cookies__titre" id="cookies-titre">Des cookies pour mieux vous connaître ?</p>' +
+        '<p class="cookies__texte">Avec votre accord, nous utilisons Google Analytics pour mesurer ' +
+        'l’audience du site et savoir quels contenus vous intéressent. Aucune publicité, aucune revente. ' +
+        'Vous pouvez changer d’avis à tout moment via « Gestion des cookies » en bas de page. ' +
+        '<a href="/politique-confidentialité">Politique de confidentialité</a></p>' +
+        '<div class="cookies__actions">' +
+          '<button type="button" class="cookies__btn" data-choix="non">Refuser</button>' +
+          '<button type="button" class="cookies__btn" data-choix="oui">Accepter</button>' +
+        '</div>' +
+      '</div>';
+    banniere.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-choix]');
+      if (b) decider(b.getAttribute('data-choix'));
+    });
+    document.body.appendChild(banniere);
+  }
+
+  /* Lien « Gestion des cookies » dans la colonne « Cadre légal » du pied de page. */
+  function ajouterLienPied() {
+    var liste = document.querySelector('.site-footer .footer-col__list');
+    if (!liste || liste.querySelector('.js-cookies')) return;
+    var li = document.createElement('li');
+    li.innerHTML = '<a href="#" class="js-cookies">Gestion des cookies</a>';
+    li.firstChild.addEventListener('click', function (e) { e.preventDefault(); afficher(); });
+    liste.appendChild(li);
+  }
+
+  function demarrer() {
+    ajouterLienPied();
+    var choix = lireChoix();
+    if (choix === 'oui') chargerAnalytics();
+    else if (choix === null) afficher();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', demarrer);
+  else demarrer();
+})();
