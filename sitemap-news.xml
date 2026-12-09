@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+  <url>
+    <loc>https://agora-media.fr/article/article-de-test-%C3%A0-supprimer</loc>
+    <news:news>
+      <news:publication>
+        <news:name>Agora</news:name>
+        <news:language>fr</news:language>
+      </news:publication>
+      <news:publication_date>2026-12-09T20:25:52+01:00</news:publication_date>
+      <news:title>Article de test – à supprimer</news:title>
+    </news:news>
+  </url>
 </urlset>

@@ -53,7 +53,7 @@ def nfc(s):
 
 
 def cle_tri(slug):
-    """Ordre des grilles : alphabétique, sans tenir compte des accents (comme le site actuel)."""
+    """Tri alphabétique sans accents (n'est plus utilisé pour les grilles, triées par date)."""
     sans = unicodedata.normalize("NFD", slug)
     return "".join(c for c in sans if not unicodedata.combining(c)).lower()
 
@@ -301,7 +301,8 @@ def remplacer_zone(fichier, debut, fin, contenu):
 
 
 def grille(fichier, liste):
-    contenu = "\n" + "\n".join(carte_liste(a) for a in sorted(liste, key=lambda a: cle_tri(a["slug"]))) + "\n"
+    # du plus récent au plus ancien (date de publication), à la demande d'Ethan
+    contenu = "\n" + "\n".join(carte_liste(a) for a in sorted(liste, key=lambda a: a["publication"], reverse=True)) + "\n"
     remplacer_zone(fichier, '<div class="post-list">\n', "      </div>\n    </div>\n  </section>", contenu)
 
 
