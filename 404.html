@@ -56,13 +56,21 @@
   </header>
 
 <main>
-  <section class="contact-section">
-    <div class="contact-block">
-      <h1 class="contact-block__title">Page introuvable</h1>
-      <p class="contact-block__label">Erreur 404</p>
-      <p class="contact-block__mail">Cette page n’existe pas ou a été déplacée.</p>
-      <p><a class="btn btn--white" href="/">RETOUR À L’ACCUEIL</a></p>
-      <p style="margin-top:16px"><a class="btn btn--white" href="/tous-les-articles">TOUS LES ARTICLES</a></p>
+  <section class="error-section">
+    <div class="container">
+      <div class="error-card">
+        <h1 class="error-card__title">ERREUR <span class="visually-hidden">404</span></h1>
+        <div class="error-card__code" aria-hidden="true">
+          <span>4</span>
+          <svg class="error-card__bubble" viewBox="0 0 663 791" xmlns="http://www.w3.org/2000/svg">
+            <path fill="currentColor" d="M597.475 133.612 396.21 17.412c-40.212-23.216-89.754-23.216-129.965 0l-201.264 116.2C24.772 156.828 0 199.732 0 246.164v232.4c0 46.432 24.771 89.337 64.982 112.552l201.264 116.2a130 130 0 0 0 8.16 4.324l131.52 77.062c10.535 6.172 23.79-1.435 23.774-13.645l-.112-87.012 167.887-96.929c40.21-23.215 64.982-66.12 64.982-112.552v-232.4c0-46.432-24.771-89.336-64.982-112.552m-25.74 292.574c0 46.432-24.77 89.337-64.982 112.552L396.211 602.56c-40.212 23.216-89.754 23.216-129.965 0l-86.422-49.896-24.12-13.926c-40.212-23.215-64.983-66.12-64.983-112.552V298.542c0-46.432 24.771-89.336 64.983-112.552l110.542-63.822c40.211-23.216 89.753-23.216 129.965 0l110.542 63.822c40.211 23.216 64.982 66.12 64.982 112.552z"/>
+            <text x="331" y="372" text-anchor="middle" dominant-baseline="central" fill="currentColor">??</text>
+          </svg>
+          <span>4</span>
+        </div>
+        <p class="error-card__text">Oups, on dirait que vous êtes arrivé au mauvais endroit...</p>
+        <a class="btn btn--white error-card__btn" href="/">Retour à l'accueil</a>
+      </div>
     </div>
   </section>
 </main>
