@@ -627,7 +627,7 @@
 
   function vueConnexion(message) {
     document.getElementById('nav').hidden = true;
-    var id = h('input', { type: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
+    var id = h('input', { type: 'text', inputmode: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
     var mdp = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
     var err = h('p', { class: 'r-erreur', role: 'alert' });
     var bouton = h('button', { type: 'submit', class: 'r-btn' }, 'Se connecter');
@@ -660,6 +660,13 @@
       throw e;
     }).then(function (comptes) {
       var c = comptes.comptes[identifiant];
+      var ancien = null;
+      if (!c && String(email).indexOf('@') < 0) {
+        /* comptes créés avant le passage à l'adresse e-mail (ex. « ethan ») */
+        ancien = normaliserEmail(email);
+        c = comptes.comptes[ancien];
+        identifiant = ancien;
+      }
       if (!c) throw new Error('Adresse e-mail ou mot de passe incorrect.');
       return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Adresse e-mail ou mot de passe incorrect.'); }).then(function (coffre) {
         return lirePublic(CHEMIN_CLES).then(JSON.parse).then(function (cles) {
@@ -668,7 +675,7 @@
           return Promise.all(roles.map(function (r) {
             return cleBrute(deb64(coffre[r])).then(function (k) { return dechiffrer(k, cles[r]); });
           })).then(function (jetons) {
-            var s = { compte: identifiant, nom: c.nom, role: c.role, auteur: c.auteur || null, jetons: {}, clesEquipe: coffre };
+            var s = { compte: identifiant, provisoire: !!c.provisoire, ancienIdentifiant: !!ancien, nom: c.nom, role: c.role, auteur: c.auteur || null, jetons: {}, clesEquipe: coffre };
             roles.forEach(function (r, i) { s.jetons[r] = jetons[i]; });
             return s;
           });
@@ -723,6 +730,7 @@
       var publies = articles.filter(miens);
 
       afficher(
+        session.ancienIdentifiant ? bandeauEmail() : null,
         h('div', { class: 'r-actions u-entre' },
           h('div', null, h('h1', { class: 'r-titre-page', text: 'Bonjour ' + session.nom.split(' ')[0] + ' !' }),
             h('p', { class: 'r-sous-titre', text: estChef() ? 'Tu vois tous les articles d’Agora.' : 'Voici tes articles.' })),
@@ -747,6 +755,109 @@
         })) : h('p', { class: 'r-vide', text: 'Pas encore d’article publié.' })
       );
     }).catch(erreurVue);
+  }
+
+  /* Règles pour un mot de passe choisi : le fichier des coffres est public, un mot de passe
+     faible pourrait être deviné hors ligne. Plus exigeant pour les comptes qui valident. */
+  function defautMotDePasse(m) {
+    var min = estChef() ? 14 : 12;
+    if (m !== m.trim()) return 'Pas d’espace au début ou à la fin.';
+    if (m.length < min) return 'Au moins ' + min + ' caractères.';
+    var types = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(function (r) { return r.test(m); }).length;
+    if (m.length < 20 && types < 3) return 'Mélange au moins trois types : minuscules, majuscules, chiffres, symboles (ou fais 20 caractères minimum, par exemple une phrase).';
+    if (/(agora|azerty|qwerty|123456|motdepasse|password|abcdef)/i.test(m)) return 'Trop prévisible : évite « agora », « azerty », « 123456 »…';
+    if (/(.)\1{3,}/.test(m)) return 'Évite les caractères répétés.';
+    var prenom = (session.nom || '').split(' ')[0].toLowerCase();
+    if (prenom.length > 2 && m.toLowerCase().indexOf(prenom) >= 0) return 'N’utilise pas ton prénom.';
+    return null;
+  }
+
+  function demandeMotDePasseEnCours() {
+    return gh(session.jetons.redacteur, 'GET', '/repos/' + DEPOT + '/git/matching-refs/heads/redaction/mdp-' + session.compte).then(function (r) { return r.length > 0; }).catch(function () { return false; });
+  }
+
+  function vueMotDePasse(premiere) {
+    afficher(h('p', { class: 'r-chargement', text: 'Chargement…' }));
+    demandeMotDePasseEnCours().then(function (enCours) {
+      var nouveau = h('input', { type: 'password', name: 'new-password', autocomplete: 'new-password' });
+      var confirmation = h('input', { type: 'password', autocomplete: 'new-password' });
+      var courriel = h('input', { type: 'text', name: 'username', autocomplete: 'username', hidden: true });
+      var err = h('p', { class: 'r-erreur', role: 'alert' });
+      var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
+      var b = h('button', { type: 'submit', class: 'r-btn' }, 'Enregistrer mon mot de passe');
+      var plusTard = premiere ? h('a', { class: 'r-btn r-btn--clair', href: '#/', onclick: function () { session.reporte = true; } }, 'Plus tard') : h('a', { class: 'r-btn r-btn--clair', href: '#/' }, 'Annuler');
+      var form = h('form', { onsubmit: function (e) {
+        e.preventDefault();
+        err.textContent = '';
+        var m = nouveau.value;
+        var defaut = defautMotDePasse(m);
+        if (defaut) { err.textContent = defaut; return; }
+        if (m !== confirmation.value) { err.textContent = 'Les deux mots de passe ne sont pas identiques.'; return; }
+        var branche = 'redaction/mdp-' + session.compte + '-' + Date.now().toString(36);
+        occupe(b, Promise.all([fabriquerCoffre(m, session.clesEquipe), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES)]).then(function (r) {
+          var cc = r[1];
+          if (!cc.comptes[session.compte]) throw new Error('Ton compte est introuvable.');
+          Object.assign(cc.comptes[session.compte], r[0]);
+          delete cc.comptes[session.compte].provisoire;
+          etat.textContent = 'Enregistrement…';
+          return commit(session.jetons.redacteur, branche, [{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'Nouveau mot de passe pour ' + session.nom);
+        }).then(function () {
+          return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: 'Équipe : nouveau mot de passe pour ' + session.nom, head: branche, base: 'main', body: session.nom + ' a choisi un nouveau mot de passe depuis l’espace rédaction.' });
+        }).then(function (pr) {
+          /* un rédacteur en chef valide lui-même ; sinon la demande attend un rédacteur en chef */
+          if (estChef()) return publier({ type: 'equipe', pr: pr, branche: branche }, function (x) { etat.textContent = x; }).then(function () { return true; });
+          return false;
+        }).then(function (actif) {
+          session.provisoire = false;
+          nouveau.value = ''; confirmation.value = '';
+          vider(app).appendChild(h('div', { class: 'r-carte' },
+            h('h2', { class: 'r-section-titre u-mt0', text: actif ? 'Mot de passe changé ✔' : 'Demande envoyée ✔' }),
+            h('p', { text: actif ? 'Ton nouveau mot de passe est actif d’ici une minute. Pense à le mettre à jour dans ton gestionnaire de mots de passe.'
+              : 'Par sécurité, un rédacteur en chef doit valider le changement. Dès qu’il l’aura fait, ton nouveau mot de passe remplacera l’ancien. D’ici là, continue d’utiliser ton mot de passe actuel. Pense à enregistrer le nouveau dans ton gestionnaire de mots de passe.' }),
+            h('a', { class: 'r-btn u-mt18', href: '#/' }, 'Continuer')));
+        }).catch(function (e) { etat.textContent = ''; err.textContent = e.message; }));
+      } }, courriel,
+        h('div', { class: 'r-grille' }, champ('Nouveau mot de passe', nouveau, (estChef() ? '14' : '12') + ' caractères minimum, avec minuscules, majuscules, chiffres ou symboles. Une phrase de 20 caractères ou plus fonctionne aussi.'), champ('Confirme-le', confirmation)),
+        err, h('div', { class: 'r-actions u-mt18' }, b, plusTard, etat));
+      afficher(h('div', { class: 'r-carte' },
+        h('h1', { class: 'r-titre-page', text: premiere ? 'Choisis ton mot de passe' : 'Changer mon mot de passe' }),
+        h('p', { class: 'r-sous-titre', text: premiere ? 'Tu t’es connecté·e avec un mot de passe provisoire. Choisis maintenant le tien.' : 'Ton nouveau mot de passe remplacera l’actuel.' }),
+        enCours ? h('div', { class: 'r-alerte u-mb16' }, 'Un changement de mot de passe est déjà en attente de validation. Tu peux en demander un autre : c’est le dernier validé qui comptera.') : null,
+        form));
+      nouveau.focus();
+    }).catch(erreurVue);
+  }
+
+  /* Compte créé avec un ancien identifiant : on le rattache à l'adresse e-mail. */
+  function bandeauEmail() {
+    var champEmail = h('input', { type: 'email', autocomplete: 'email', autocapitalize: 'none', spellcheck: 'false' });
+    var b = h('button', { type: 'button', class: 'r-btn' }, 'Enregistrer mon adresse');
+    var boite = h('div', { class: 'r-carte r-alerte-carte' },
+      h('h2', { class: 'r-section-titre u-mt0', text: 'Ton identifiant devient ton adresse e-mail' }),
+      h('p', { class: 'r-aide u-mb12', text: 'Indique l’adresse e-mail avec laquelle tu te connecteras désormais. Ton mot de passe ne change pas. L’adresse n’est jamais publiée.' }),
+      h('div', { class: 'r-grille u-fin' }, champ('Adresse e-mail', champEmail), h('div', null, b)));
+    b.addEventListener('click', function () {
+      var email = normaliserEmail(champEmail.value);
+      if (!EMAIL.test(email)) { toast('Adresse e-mail invalide.', true); return; }
+      if (!estChef()) { toast('Demande à un administrateur de recréer ton accès avec ton adresse e-mail.', true); return; }
+      var nouvelId;
+      occupe(b, idCompte(email).then(function (x) {
+        nouvelId = x;
+        return lireJSON(session.jetons.redacteur, CHEMIN_COMPTES);
+      }).then(function (cc) {
+        if (cc.comptes[nouvelId]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
+        if (!cc.comptes[session.compte]) throw new Error('Ton compte est introuvable.');
+        cc.comptes[nouvelId] = cc.comptes[session.compte];
+        delete cc.comptes[session.compte];
+        return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'identifiant de ' + session.nom + ' remplacé par son adresse e-mail', function (m) { b.textContent = m; });
+      }).then(function () {
+        session.compte = nouvelId;
+        session.ancienIdentifiant = false;
+        boite.remove();
+        toast('C’est enregistré ✔ Connecte-toi désormais avec ' + email + '.');
+      }).catch(function (e) { toast(e.message, true); }));
+    });
+    return boite;
   }
 
   /* Dépublier / republier (rédac chef) : passe par une proposition validée aussitôt. */
@@ -1138,7 +1249,26 @@
         img.then(function (u) { cadre.srcdoc = rendreArticle(a, r[2], u); });
         contenu = cadre;
       } else {
-        contenu = h('div', { class: 'r-carte' }, h('p', { text: 'Modification de l’équipe (comptes) proposée depuis l’espace rédaction.' }));
+        contenu = h('div', { class: 'r-carte' }, h('p', { class: 'r-chargement', text: 'Analyse des changements…' }));
+        Promise.all([lireJSON(session.jetons.redacteur, CHEMIN_COMPTES), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES, p.branche).catch(function () { return null; })]).then(function (v) {
+          var avant = v[0].comptes, apres = v[1] ? v[1].comptes : avant, lignes = [];
+          Object.keys(apres).forEach(function (k) {
+            var a = avant[k], b = apres[k];
+            if (!a) lignes.push('Nouvel accès : ' + b.nom + ' (' + ROLES[b.role] + ')');
+            else {
+              if (a.coffre !== b.coffre) lignes.push('Nouveau mot de passe : ' + b.nom);
+              if (a.role !== b.role) lignes.push('Rôle modifié : ' + b.nom + ' → ' + ROLES[b.role]);
+            }
+          });
+          Object.keys(avant).forEach(function (k) {
+            if (!apres[k]) {
+              var deplace = Object.keys(apres).some(function (x) { return !avant[x] && apres[x].coffre === avant[k].coffre; });
+              lignes.push(deplace ? 'Identifiant remplacé par une adresse e-mail : ' + avant[k].nom : 'Accès supprimé : ' + avant[k].nom);
+            }
+          });
+          vider(contenu).appendChild(h('div', null, h('p', { class: 'u-mb12' }, h('strong', { text: 'Ce que cette demande change :' })),
+            h('ul', null, (lignes.length ? lignes : ['Aucun changement d’accès (fichiers d’équipe uniquement).']).map(function (l) { return h('li', { text: l }); }))));
+        });
       }
       afficher(
         h('a', { href: '#/relecture', class: 'r-aide' }, '← À relire'),
@@ -1179,7 +1309,7 @@
       function montrerSecret(nom, email, mdp) {
         vider(zoneSecret).appendChild(h('div', { class: 'r-carte' },
           h('h2', { class: 'r-section-titre u-mt0', text: 'Accès de ' + nom }),
-          h('div', { class: 'r-alerte' }, 'Ce mot de passe ne sera plus jamais affiché. Transmets-le à ' + nom + ' par un message privé (pas dans un groupe), puis ferme cette page.'),
+          h('div', { class: 'r-alerte' }, 'Voici son mot de passe provisoire : il ne sera plus jamais affiché. Transmets-le à ' + nom + ' par un message privé (pas dans un groupe). À sa première connexion, il lui sera proposé de choisir son propre mot de passe.'),
           h('p', { class: 'u-mt14' }, 'Adresse : ', h('strong', { text: new URL('./', location.href).href })),
           h('p', null, 'Adresse e-mail : ', h('strong', { text: email })),
           h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier'))));
@@ -1224,7 +1354,7 @@
           var c = r[1];
           id = r[3];
           if (c.comptes[id]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
-          entree = Object.assign({ nom: n, role: role.value, auteur: auteur, cree: maintenant() }, r[0]);
+          entree = Object.assign({ nom: n, role: role.value, auteur: auteur, cree: maintenant(), provisoire: true }, r[0]);
           c.comptes[id] = entree;
           fichiers = fichiers.filter(function (f) { return f.chemin !== '_contenu/equipe.json'; });
           if (auteur && !auteurExistant.value) {
@@ -1263,7 +1393,7 @@
           occupe(bouton, Promise.all([fabriquerCoffre(mdp, clesPourRole(c.role)), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES)]).then(function (r) {
             var cc = r[1];
             if (!cc.comptes[id]) throw new Error('Ce compte n’existe plus.');
-            Object.assign(cc.comptes[id], r[0]);
+            Object.assign(cc.comptes[id], r[0], { provisoire: true });
             comptes.comptes[id] = cc.comptes[id];
             return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'nouveau mot de passe pour ' + c.nom, function (m) { etat.textContent = m; });
           }).then(function () { montrerSecret(c.nom, 'celle avec laquelle ' + c.nom + ' se connecte déjà', mdp); toast('Nouveau mot de passe créé ✔'); }).catch(function (e) { toast(e.message, true); }));
@@ -1444,6 +1574,8 @@
     nav.querySelectorAll('a').forEach(function (a) { a.removeAttribute('aria-current'); if (a.getAttribute('href') === '#/' + hash.split('/')[0] || (hash === '' && a.getAttribute('href') === '#/')) a.setAttribute('aria-current', 'page'); });
     window.onbeforeunload = null;
     var p = hash.split('/');
+    if (p[0] === 'mot-de-passe') return vueMotDePasse(false);
+    if (session.provisoire && !session.reporte) return vueMotDePasse(true);
     if (p[0] === 'nouveau') return vueEditer(null);
     if (p[0] === 'editer') return vueEditer(p.slice(1).join('/'));
     if (p[0] === 'relecture') return vueRelecture();
