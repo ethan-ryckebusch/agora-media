@@ -240,3 +240,5 @@ p { margin: 0; }
 .u-collant { position: sticky; bottom: 12px; z-index: 3; }
 
 .r-secret__mdp { user-select: all; font: inherit; }
+.r-masque { -webkit-text-security: disc; font-family: ui-monospace, Menlo, monospace; }
+.r-etapes { margin: 10px 0 18px; padding-left: 22px; display: grid; gap: 6px; }

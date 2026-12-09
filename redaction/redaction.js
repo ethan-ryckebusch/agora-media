@@ -117,6 +117,16 @@
     });
   }
 
+  /* Identifiant de compte = empreinte SHA-256 de l'adresse e-mail : le fichier des comptes est
+     public sur GitHub, l'adresse elle-même n'y figure jamais. */
+  var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  function normaliserEmail(v) { return String(v).trim().toLowerCase(); }
+  function idCompte(email) {
+    return crypto.subtle.digest('SHA-256', enc.encode('agora:' + normaliserEmail(email))).then(function (d) {
+      return Array.prototype.map.call(new Uint8Array(d), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('').slice(0, 24);
+    });
+  }
+
   /* Mot de passe : 4 groupes de 5 caractères sans ambiguïté (≈ 100 bits). */
   function genererMotDePasse() {
     var alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -617,21 +627,21 @@
 
   function vueConnexion(message) {
     document.getElementById('nav').hidden = true;
-    var id = h('input', { type: 'text', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
+    var id = h('input', { type: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
     var mdp = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
     var err = h('p', { class: 'r-erreur', role: 'alert' });
     var bouton = h('button', { type: 'submit', class: 'r-btn' }, 'Se connecter');
     var form = h('form', { onsubmit: function (e) {
       e.preventDefault();
       err.textContent = '';
-      occupe(bouton, connexion(id.value.trim().toLowerCase(), normaliserMotDePasse(mdp.value)).then(function () {
+      occupe(bouton, connexion(id.value, normaliserMotDePasse(mdp.value)).then(function () {
         mdp.value = '';
         route();
       }).catch(function (e) { err.textContent = e.message; }));
-    } }, champ('Identifiant', id), champ('Mot de passe', mdp), err, bouton);
+    } }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), err, bouton);
     afficher(h('div', { class: 'r-connexion' }, h('div', { class: 'r-carte' },
       h('h1', { text: 'Espace rédaction' }),
-      h('p', { text: message || 'Connecte-toi avec l’identifiant et le mot de passe fournis par l’équipe Agora.' }),
+      h('p', { text: message || 'Connecte-toi avec ton adresse e-mail et le mot de passe fourni par l’équipe Agora.' }),
       form)));
     id.focus();
   }
@@ -643,14 +653,15 @@
     return m ? m[0] : v;
   }
 
-  function connexion(identifiant, mdp) {
-    return lirePublic(CHEMIN_COMPTES).then(JSON.parse, function (e) {
+  function connexion(email, mdp) {
+    var identifiant;
+    return idCompte(email).then(function (h) { identifiant = h; return lirePublic(CHEMIN_COMPTES); }).then(JSON.parse, function (e) {
       if (e.status === 404) { location.hash = '#/installation'; throw new Error('L’espace rédaction n’est pas encore installé.'); }
       throw e;
     }).then(function (comptes) {
       var c = comptes.comptes[identifiant];
-      if (!c) throw new Error('Identifiant ou mot de passe incorrect.');
-      return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Identifiant ou mot de passe incorrect.'); }).then(function (coffre) {
+      if (!c) throw new Error('Adresse e-mail ou mot de passe incorrect.');
+      return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Adresse e-mail ou mot de passe incorrect.'); }).then(function (coffre) {
         return lirePublic(CHEMIN_CLES).then(JSON.parse).then(function (cles) {
           /* le coffre contient les clés d'équipe : { redacteur: …, chef: … } */
           var roles = Object.keys(coffre);
@@ -910,12 +921,12 @@
       var fichiers = [{ chemin: '_contenu/articles/' + r.slug + '.json', contenu: JSON.stringify(r.donnees, null, 1) + '\n' }];
       if (imageNouvelle) fichiers.push({ chemin: r.donnees.image, base64: imageNouvelle.base64 });
       var titreTxt = texteBrut(r.donnees.titre);
-      occupe(bouton, commit(j, branche, fichiers, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt + '\n\nProposé par ' + session.nom + ' (' + session.compte + ') via l’espace rédaction.').then(function () {
+      occupe(bouton, commit(j, branche, fichiers, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt + '\n\nProposé par ' + session.nom + ' via l’espace rédaction.').then(function () {
         if (!versRelecture || ctx.pr) return null;
         return gh(j, 'POST', '/repos/' + DEPOT + '/pulls', {
           title: (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt,
           head: branche, base: 'main',
-          body: 'Proposé par **' + session.nom + '** (`' + session.compte + '`) via l’espace rédaction.\n\nRubrique : ' + RUBRIQUES[r.donnees.rubrique] + '\nRédaction : ' + nomsAuteurs(r.donnees.auteurs)
+          body: 'Proposé par **' + session.nom + '** via l’espace rédaction.\n\nRubrique : ' + RUBRIQUES[r.donnees.rubrique] + '\nRédaction : ' + nomsAuteurs(r.donnees.auteurs)
         });
       }).then(function () {
         modifie = false;
@@ -1139,12 +1150,12 @@
       var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
       var zoneSecret = h('div');
 
-      function montrerSecret(nom, identifiant, mdp) {
+      function montrerSecret(nom, email, mdp) {
         vider(zoneSecret).appendChild(h('div', { class: 'r-carte' },
           h('h2', { class: 'r-section-titre u-mt0', text: 'Accès de ' + nom }),
           h('div', { class: 'r-alerte' }, 'Ce mot de passe ne sera plus jamais affiché. Transmets-le à ' + nom + ' par un message privé (pas dans un groupe), puis ferme cette page.'),
           h('p', { class: 'u-mt14' }, 'Adresse : ', h('strong', { text: new URL('./', location.href).href })),
-          h('p', null, 'Identifiant : ', h('strong', { text: identifiant })),
+          h('p', null, 'Adresse e-mail : ', h('strong', { text: email })),
           h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier'))));
         zoneSecret.scrollIntoView({ behavior: 'smooth' });
       }
@@ -1157,8 +1168,7 @@
 
       /* -- ajout d'un membre */
       var nom = h('input', { type: 'text', maxlength: '80' });
-      var ident = h('input', { type: 'text', maxlength: '40', autocapitalize: 'none', spellcheck: 'false' });
-      nom.addEventListener('input', function () { ident.value = slugPersonne(nom.value.split(' ')[0] || '').slice(0, 20); });
+      var ident = h('input', { type: 'email', maxlength: '120', autocapitalize: 'none', spellcheck: 'false', autocomplete: 'off' });
       var role = h('select', null, Object.keys(ROLES).map(function (k) { return h('option', { value: k }, ROLES[k]); }));
       var signe = h('input', { type: 'checkbox', checked: true });
       var poste = h('input', { type: 'text', maxlength: '60', value: 'Rédacteur' });
@@ -1167,9 +1177,8 @@
         Object.keys(equipe).map(function (s) { return h('option', { value: s }, equipe[s].nom); }));
       var bAjouter = h('button', { type: 'button', class: 'r-btn' }, 'Créer le compte');
       bAjouter.addEventListener('click', function () {
-        var n = nom.value.trim(), id = ident.value.trim().toLowerCase();
-        if (!n || !/^[a-z0-9-]{2,40}$/.test(id)) { toast('Indique un nom et un identifiant (lettres minuscules, chiffres, tirets).', true); return; }
-        if (comptes.comptes[id]) { toast('Cet identifiant existe déjà.', true); return; }
+        var n = nom.value.trim(), email = normaliserEmail(ident.value), id;
+        if (!n || !EMAIL.test(email)) { toast('Indique un nom et une adresse e-mail valide.', true); return; }
         var li = linkedin.value.trim();
         if (li && !/^https:\/\/([a-z]+\.)?linkedin\.com\//.test(li)) { toast('Le lien LinkedIn doit commencer par https://www.linkedin.com/', true); return; }
         var mdp = genererMotDePasse();
@@ -1185,9 +1194,10 @@
           }
         }
         var entree;
-        occupe(bAjouter, Promise.all([fabriquerCoffre(mdp, clesPourRole(role.value)), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES), chargerEquipe(true)]).then(function (r) {
+        occupe(bAjouter, Promise.all([fabriquerCoffre(mdp, clesPourRole(role.value)), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES), chargerEquipe(true), idCompte(email)]).then(function (r) {
           var c = r[1];
-          if (c.comptes[id]) throw new Error('Cet identifiant existe déjà.');
+          id = r[3];
+          if (c.comptes[id]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
           entree = Object.assign({ nom: n, role: role.value, auteur: auteur, cree: maintenant() }, r[0]);
           c.comptes[id] = entree;
           fichiers = fichiers.filter(function (f) { return f.chemin !== '_contenu/equipe.json'; });
@@ -1206,7 +1216,7 @@
             auteurExistant.appendChild(h('option', { value: auteur }, eq[auteur].nom));
           }
           nom.value = ''; ident.value = ''; linkedin.value = ''; auteurExistant.value = ''; role.value = 'redacteur'; signe.checked = true;
-          montrerSecret(n, id, mdp);
+          montrerSecret(n, email, mdp);
           toast('Compte créé ✔');
         }).catch(function (e) { etat.textContent = ''; toast(e.message, true); }));
       });
@@ -1230,13 +1240,13 @@
             Object.assign(cc.comptes[id], r[0]);
             comptes.comptes[id] = cc.comptes[id];
             return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'nouveau mot de passe pour ' + c.nom, function (m) { etat.textContent = m; });
-          }).then(function () { montrerSecret(c.nom, id, mdp); toast('Nouveau mot de passe créé ✔'); }).catch(function (e) { toast(e.message, true); }));
+          }).then(function () { montrerSecret(c.nom, 'celle avec laquelle ' + c.nom + ' se connecte déjà', mdp); toast('Nouveau mot de passe créé ✔'); }).catch(function (e) { toast(e.message, true); }));
         }
       }
 
       /* -- remplacement des clés GitHub (expiration ou fuite) */
-      var nouveauRobot = h('input', { type: 'password', autocomplete: 'off', placeholder: 'ghp_… (laisser vide pour ne pas changer)' });
-      var nouveauChef = h('input', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_… (laisser vide pour ne pas changer)' });
+      var nouveauRobot = champCle('ghp_… (laisser vide pour ne pas changer)');
+      var nouveauChef = champCle('github_pat_… (laisser vide pour ne pas changer)');
       var bCles = h('button', { type: 'button', class: 'r-btn r-btn--clair' }, 'Remplacer les clés');
       bCles.addEventListener('click', function () {
         var jr = nouveauRobot.value.trim(), jc = nouveauChef.value.trim();
@@ -1266,11 +1276,11 @@
           var b2 = h('button', { type: 'button', class: 'r-btn r-btn--rouge' }, 'Supprimer');
           b1.addEventListener('click', function () { actionCompte(id, 'mdp', b1); });
           b2.addEventListener('click', function () { actionCompte(id, 'supprimer', b2); });
-          return ligne(null, c.nom, 'Identifiant : ' + id + ' · ' + ROLES[c.role] + (c.auteur ? ' · signe ses articles' : ''), null, id === session.compte ? [b1] : [b1, b2]);
+          return ligne(null, c.nom, ROLES[c.role] + (c.auteur ? ' · signe ses articles' : ''), null, id === session.compte ? [b1] : [b1, b2]);
         })),
         h('div', { class: 'r-carte u-mt32' },
           h('h2', { class: 'r-section-titre u-mt0', text: 'Ajouter un membre' }),
-          h('div', { class: 'r-grille' }, champ('Nom complet', nom), champ('Identifiant de connexion', ident), champ('Rôle', role),
+          h('div', { class: 'r-grille' }, champ('Nom complet', nom), champ('Adresse e-mail (sert d’identifiant, jamais publiée)', ident), champ('Rôle', role),
             h('label', { class: 'r-case u-bas' }, signe, 'Signe des articles')),
           h('div', { class: 'r-grille r-grille--3 u-mt18' }, champ('Rédacteur', auteurExistant, 'Choisis son nom s’il a déjà des articles sur le site.'), champ('Poste affiché', poste), champ('LinkedIn (facultatif)', linkedin)),
           h('div', { class: 'r-actions u-mt18' }, bAjouter, etat)),
@@ -1283,6 +1293,13 @@
   }
 
   /* ================================================================ installation (une seule fois) */
+
+  /* Champ pour coller une clé GitHub : masqué à l'écran mais PAS de type « mot de passe »,
+     pour que le navigateur ne propose jamais de l'enregistrer comme mot de passe. */
+  function champCle(exemple) {
+    return h('input', { type: 'text', class: 'r-masque', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+      'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other', placeholder: exemple });
+  }
 
   function verifierJetons(jr, jc) {
     return Promise.all([gh(jr, 'GET', '/user'), gh(jc, 'GET', '/user'), gh(jr, 'GET', '/repos/' + DEPOT), gh(jc, 'GET', '/repos/' + DEPOT)]).then(function (r) {
@@ -1300,54 +1317,87 @@
       location.hash = '#/'; vueConnexion('L’espace rédaction est déjà installé.');
     }, function (e) {
       if (e.status !== 404) return erreurVue(e);
-      var jr = h('input', { type: 'password', autocomplete: 'off', placeholder: 'ghp_…' });
-      var jc = h('input', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_…' });
-      var nom = h('input', { type: 'text', value: 'Ethan Ryckebusch' });
-      var ident = h('input', { type: 'text', value: 'ethan', autocapitalize: 'none' });
+      var jr = champCle('ghp_…');
+      var jc = champCle('github_pat_…');
+      var nom = h('input', { type: 'text', value: 'Ethan Ryckebusch', autocomplete: 'off' });
+      var ident = h('input', { type: 'email', autocapitalize: 'none', autocomplete: 'off' });
       var err = h('p', { class: 'r-erreur', role: 'alert' });
       var etat = h('p', { class: 'r-aide' });
       var zone = h('div');
-      var b = h('button', { type: 'button', class: 'r-btn' }, 'Installer');
+      var b = h('button', { type: 'button', class: 'r-btn' }, 'Continuer');
+      var robot, chef, email, mdp;
+
+      /* 1. vérification des clés, puis affichage du mot de passe à enregistrer */
       b.addEventListener('click', function () {
         err.textContent = '';
-        var robot = jr.value.trim(), chef = jc.value.trim(), id = ident.value.trim().toLowerCase();
-        if (!robot || !chef || !nom.value.trim() || !/^[a-z0-9-]{2,40}$/.test(id)) { err.textContent = 'Remplis tous les champs.'; return; }
-        var mdp = genererMotDePasse();
-        var kr = aleatoire(32), kc = aleatoire(32);
+        robot = jr.value.trim(); chef = jc.value.trim(); email = normaliserEmail(ident.value);
+        if (!robot || !chef || !nom.value.trim() || !EMAIL.test(email)) { err.textContent = 'Remplis tous les champs (avec une adresse e-mail valide).'; return; }
         occupe(b, verifierJetons(robot, chef).then(function (logins) {
-          etat.textContent = 'Clés vérifiées (robot : ' + logins.robot + ', validation : ' + logins.chef + '). Chiffrement…';
-          return Promise.all([
-            cleBrute(kr).then(function (k) { return chiffrer(k, robot); }),
-            cleBrute(kc).then(function (k) { return chiffrer(k, chef); }),
-            fabriquerCoffre(mdp, { redacteur: b64(kr), chef: b64(kc) })
-          ]);
-        }).then(function (r) {
-          var comptes = { version: 1, comptes: {} };
-          comptes.comptes[id] = Object.assign({ nom: nom.value.trim(), role: 'admin', auteur: null, cree: maintenant() }, r[2]);
-          etat.textContent = 'Enregistrement sur GitHub…';
-          return commit(chef, 'main', [
-            { chemin: CHEMIN_COMPTES, contenu: JSON.stringify(comptes, null, 1) + '\n' },
-            { chemin: CHEMIN_CLES, contenu: JSON.stringify({ redacteur: r[0], chef: r[1] }, null, 1) + '\n' }
-          ], 'Installation de l’espace rédaction');
-        }).then(function () {
-          jr.value = ''; jc.value = '';
-          etat.textContent = '';
-          vider(zone).appendChild(h('div', { class: 'r-carte' },
-            h('h2', { class: 'r-section-titre u-mt0', text: 'C’est installé ✔' }),
-            h('div', { class: 'r-alerte' }, 'Voici ton mot de passe. Enregistre-le tout de suite dans ton gestionnaire de mots de passe : il ne sera plus jamais affiché.'),
-            h('p', { class: 'u-mt14' }, 'Identifiant : ', h('strong', { text: id })),
-            h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier')),
-            h('a', { class: 'r-btn', href: '#/' }, 'Aller à la connexion')));
+          mdp = genererMotDePasse();
           form.hidden = true;
-        }).catch(function (e) { etat.textContent = ''; err.textContent = e.message; }));
+          etape2(logins);
+        }).catch(function (e) { err.textContent = e.message; }));
       });
+
+      /* 2. l'utilisateur recolle son mot de passe depuis son gestionnaire : on n'installe que s'il est juste */
+      function etape2(logins) {
+        var confirmation = h('input', { type: 'password', name: 'password', autocomplete: 'new-password' });
+        var courriel = h('input', { type: 'email', name: 'username', autocomplete: 'username', value: email, readonly: true });
+        var err2 = h('p', { class: 'r-erreur', role: 'alert' });
+        var etat2 = h('p', { class: 'r-aide', 'aria-live': 'polite' });
+        var b2 = h('button', { type: 'submit', class: 'r-btn' }, 'Confirmer et installer');
+        var form2 = h('form', { onsubmit: function (e) {
+          e.preventDefault();
+          err2.textContent = '';
+          if (normaliserMotDePasse(confirmation.value) !== mdp) {
+            err2.textContent = 'Ce n’est pas le bon mot de passe. Vérifie ce que ton gestionnaire a enregistré, puis recolle-le ici.';
+            return;
+          }
+          var kr = aleatoire(32), kc = aleatoire(32), id;
+          occupe(b2, idCompte(email).then(function (x) {
+            id = x;
+            etat2.textContent = 'Chiffrement…';
+            return Promise.all([
+              cleBrute(kr).then(function (k) { return chiffrer(k, robot); }),
+              cleBrute(kc).then(function (k) { return chiffrer(k, chef); }),
+              fabriquerCoffre(mdp, { redacteur: b64(kr), chef: b64(kc) })
+            ]);
+          }).then(function (r) {
+            var comptes = { version: 1, comptes: {} };
+            comptes.comptes[id] = Object.assign({ nom: nom.value.trim(), role: 'admin', auteur: null, cree: maintenant() }, r[2]);
+            etat2.textContent = 'Enregistrement sur GitHub…';
+            return commit(chef, 'main', [
+              { chemin: CHEMIN_COMPTES, contenu: JSON.stringify(comptes, null, 1) + '\n' },
+              { chemin: CHEMIN_CLES, contenu: JSON.stringify({ redacteur: r[0], chef: r[1] }, null, 1) + '\n' }
+            ], 'Installation de l’espace rédaction');
+          }).then(function () {
+            robot = chef = mdp = null; jr.value = ''; jc.value = '';
+            vider(zone).appendChild(h('div', { class: 'r-carte' },
+              h('h2', { class: 'r-section-titre u-mt0', text: 'C’est installé ✔' }),
+              h('p', null, 'Tu peux te connecter avec ', h('strong', { text: email }), ' et le mot de passe que tu viens d’enregistrer. Patiente une minute avant ta première connexion, le temps que GitHub prenne en compte l’installation.'),
+              h('a', { class: 'r-btn u-mt18', href: '#/' }, 'Aller à la connexion')));
+          }).catch(function (e) { etat2.textContent = ''; err2.textContent = e.message; }));
+        } },
+          courriel,
+          h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier')),
+          h('ol', { class: 'r-etapes' },
+            h('li', null, 'Clique sur « Copier » et enregistre ce mot de passe dans ton gestionnaire de mots de passe, avec ton adresse ', h('strong', { text: email }), '.'),
+            h('li', null, 'Ensuite, colle-le ci-dessous depuis ton gestionnaire (pas depuis cette page) pour vérifier qu’il est bien enregistré.')),
+          champ('Ton mot de passe', confirmation), err2, h('div', { class: 'r-actions u-mt18' }, b2, etat2));
+        courriel.hidden = true;
+        vider(zone).appendChild(h('div', { class: 'r-carte' },
+          h('h2', { class: 'r-section-titre u-mt0', text: 'Ton mot de passe' }),
+          h('p', { class: 'r-aide u-mb12', text: 'Clés vérifiées (robot : ' + logins.robot + ', validation : ' + logins.chef + '). Ce mot de passe ne sera plus jamais affiché.' }),
+          form2));
+      }
+
       var form = h('div', { class: 'r-carte' },
         h('h1', { class: 'r-titre-page', text: 'Installation' }),
         h('p', { class: 'r-sous-titre', text: 'À faire une seule fois. Les clés sont vérifiées puis chiffrées dans ton navigateur : elles ne transitent par aucun autre service que GitHub.' }),
         h('div', { class: 'r-grille' },
           champ('Clé du compte robot', jr, 'Clé « classic » avec la permission public_repo.'),
           champ('Clé de ton compte GitHub', jc, 'Clé « fine-grained » limitée au dépôt agora-media.'),
-          champ('Ton nom', nom), champ('Ton identifiant de connexion', ident)),
+          champ('Ton nom', nom), champ('Ton adresse e-mail (ton identifiant)', ident)),
         err, h('div', { class: 'r-actions u-mt18' }, b, etat));
       afficher(form, zone);
     });
