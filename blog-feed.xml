@@ -6,19 +6,8 @@
     <atom:link href="https://agora-media.fr/blog-feed.xml" rel="self" type="application/rss+xml"/>
     <description>Agora analyse et décrypte l’actualité politique sans parti pris.</description>
     <language>fr-FR</language>
-    <lastBuildDate>Wed, 09 Dec 2026 19:25:52 +0000</lastBuildDate>
+    <lastBuildDate>Sat, 06 Jun 2026 15:21:06 +0000</lastBuildDate>
     <image><url>https://agora-media.fr/assets/img/apple-touch-icon.png</url><title>Agora — La politique expliquée simplement</title><link>https://agora-media.fr/</link></image>
-    <item>
-      <title>Article de test – à supprimer</title>
-      <link>https://agora-media.fr/article/article-de-test-%C3%A0-supprimer</link>
-      <guid isPermaLink="true">https://agora-media.fr/article/article-de-test-%C3%A0-supprimer</guid>
-      <pubDate>Wed, 09 Dec 2026 19:25:52 +0000</pubDate>
-      <dc:creator>Lukas Derrou</dc:creator>
-      <dc:creator>Etienne Domercq</dc:creator>
-      <category>Société</category>
-      <description>Dans un monde en perpétuelle évolution, où chaque jour amène son lot de nouveautés et de découvertes, l’idée de tester des choses prend une valeur presque philosophique. Tester, c’est explorer. C’est s’autoriser à sortir de sa zone de confort pour rencontrer l’inconnu, pour démêler ce qui nous attire de ce qui nous freine. Sans cette curiosité, beaucoup des inventions, des créations artistiques…</description>
-      <media:content url="https://agora-media.fr/assets/img/partage/article-de-test-a-supprimer-mxgigq02.jpg" medium="image" width="1584" height="1188"/>
-    </item>
     <item>
       <title>Face à face avec les leçons politiques de Game of Thrones</title>
       <link>https://agora-media.fr/article/les-le%C3%A7ons-politiques-de-game-of-thrones</link>

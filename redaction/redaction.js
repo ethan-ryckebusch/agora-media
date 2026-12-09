@@ -294,6 +294,8 @@
     if (cache.articles && !forcer) return Promise.resolve(cache.articles);
     var j = session.jetons.redacteur;
     return gh(j, 'GET', '/repos/' + DEPOT + '/git/trees/main?recursive=1').then(function (t) {
+      cache.chemins = {};
+      t.tree.forEach(function (x) { cache.chemins[x.path] = true; });
       var fichiers = t.tree.filter(function (x) { return /^_contenu\/articles\/[^/]+\.json$/.test(x.path); });
       return Promise.all(fichiers.map(function (f) {
         if (blobs[f.sha]) return blobs[f.sha];
@@ -868,7 +870,8 @@
             dep ? { cle: 'depublie', texte: 'Dépublié' } : { cle: 'publie', texte: 'En ligne' },
             [dep ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
               h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier'),
-              estChef() ? boutonVisibilite(a) : null]);
+              estChef() ? boutonVisibilite(a) : null,
+              estChef() && dep ? boutonSupprimerDefinitif(a) : null]);
         })) : h('p', { class: 'r-vide', text: 'Pas encore d’article publié.' })
       );
     }).catch(erreurVue);
@@ -1049,6 +1052,37 @@
         }).then(function () {
           try { localStorage.removeItem(BROUILLON_LOCAL + session.compte + ':' + p.branche); } catch (e) { /* ignore */ }
           toast(dejaEnLigne ? 'Modifications abandonnées ✔' : 'Brouillon supprimé ✔');
+          route();
+        }).catch(function (e) { toast(e.message, true); }));
+      });
+    });
+    return bouton;
+  }
+
+  /* Supprimer définitivement un article dépublié : texte, image et image de partage. */
+  function boutonSupprimerDefinitif(a) {
+    var bouton = h('button', { type: 'button', class: 'r-btn r-btn--danger' }, 'Supprimer');
+    bouton.addEventListener('click', function () {
+      var titre = texteBrut(a.titre);
+      confirmer('Supprimer définitivement cet article ?', '« ' + titre + ' » et son image seront effacés du site. Cette action ne peut pas être annulée depuis l’espace rédaction (l’historique GitHub en garde une trace).', 'Supprimer définitivement', true).then(function (oui) {
+        if (!oui) return;
+        var autres = (cache.articles || []).filter(function (x) { return x.slug !== a.slug; });
+        var fichiers = [{ chemin: '_contenu/articles/' + a.slug + '.json', supprimer: true }];
+        var imageUtiliseeAilleurs = autres.some(function (x) { return x.image === a.image; });
+        if (a.image && !imageUtiliseeAilleurs && cache.chemins && cache.chemins[a.image]) fichiers.push({ chemin: a.image, supprimer: true });
+        var partage = a.image ? 'assets/img/partage/' + a.image.split('/').pop().replace(/\.[^.]+$/, '') + '.jpg' : null;
+        if (partage && !imageUtiliseeAilleurs && cache.chemins && cache.chemins[partage]) fichiers.push({ chemin: partage, supprimer: true });
+        var page = 'article/' + a.slug + '.html';
+        if (cache.chemins && cache.chemins[page]) fichiers.push({ chemin: page, supprimer: true });
+        var branche = 'redaction/supprimer-' + ascii(a.slug).slice(0, 60) + '-' + Date.now().toString(36);
+        var message = 'Suppression : ' + titre;
+        occupe(bouton, commit(session.jetons.redacteur, branche, fichiers, message + '\n\nDemandé par ' + session.nom + '.').then(function () {
+          return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: message, head: branche, base: 'main', body: 'Suppression définitive demandée par **' + session.nom + '** via l’espace rédaction.' });
+        }).then(function (pr) {
+          return publier({ type: 'visibilite', pr: pr, branche: branche }, function (m) { bouton.textContent = m; });
+        }).then(function () {
+          toast('Article supprimé définitivement ✔');
+          cache.articles = null;
           route();
         }).catch(function (e) { toast(e.message, true); }));
       });
