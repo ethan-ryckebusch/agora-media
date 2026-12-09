@@ -1,0 +1,14 @@
+{
+ "version": 1,
+ "comptes": {
+  "ethan": {
+   "nom": "Ethan Ryckebusch",
+   "role": "admin",
+   "auteur": null,
+   "cree": "2026-12-09T14:56:59Z",
+   "sel": "LVGe4QxENkPbkxhMDzw4Ng==",
+   "iv": "+x6ETmRCAGpe2a4b",
+   "coffre": "AiqWtOpqeNatl6tL/eXCe/j7AMXdGWABMLeFSMr3cevA2oHlmeJtT8s2qF3CxWaOJfv1xhJo/PJcyhuEHUbb/orE9vEMsVcn1o0j76YExS7jAq7O4RL7r3nBbqij64FhPo9DyMR9whBInH8zRCxUFHrKnw0yJ643UVzdna7SP3L4JA=="
+  }
+ }
+}
