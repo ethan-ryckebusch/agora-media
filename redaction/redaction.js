@@ -1299,6 +1299,11 @@
         err.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
+      if (!r.slug) {
+        ajouter(err, h('p', { class: 'r-erreur', text: 'Donne un titre à ton article avant de l’enregistrer.' }));
+        err.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
       if (!ctx.existant && !ctx.branche && ctx.articles.some(function (x) { return x.slug === r.slug; })) {
         ajouter(err, h('p', { class: 'r-erreur', text: 'Un article porte déjà ce titre. Modifie légèrement le titre.' }));
         return;
