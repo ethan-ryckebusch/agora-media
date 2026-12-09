@@ -113,8 +113,57 @@ def date_fr(iso, avec_annee=True):
     return f"{d.day} {MOIS[d.month - 1]}" + (f" {d.year}" if avec_annee else "")
 
 
+def texte(v):
+    """Champ de texte : aucune balise acceptée."""
+    v = re.sub(r"<[^>]*>", "", str(v))
+    return v.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def attribut(v):
+    return texte(v).replace('"', "&quot;")
+
+
+SLUG = re.compile(r"^[\w-]+$")
+IMAGE = re.compile(r"^assets/img/articles/[\w.-]+$")
+
+
+def valider(a, equipe):
+    """Refuse toute donnée malformée : la vérification GitHub échoue et rien n'est publié."""
+    def non(msg):
+        sys.exit(f"Article « {a['slug']} » refusé : {msg}")
+    if not SLUG.match(a["slug"]):
+        non("nom de fichier invalide")
+    if not a.get("titre") or not a.get("corps"):
+        non("titre ou corps manquant")
+    if a.get("rubrique") not in RUBRIQUES and a.get("rubrique") is not None:
+        non("rubrique inconnue")
+    if not a.get("auteurs") or any(s not in equipe for s in a["auteurs"]):
+        non("rédacteur inconnu")
+    if not IMAGE.match(a.get("image", "")):
+        non("chemin d'image invalide")
+    if not (RACINE / a["image"]).exists():
+        non(f"image introuvable ({a['image']})")
+    for k, _ in a.get("categories") or []:
+        if k not in RUBRIQUES and k not in equipe and k != "à-la-une":
+            non(f"catégorie inconnue ({k})")
+    for s in a.get("lies") or []:
+        if not SLUG.match(s):
+            non("article lié invalide")
+    for k in ("publication", "modification"):
+        datetime.fromisoformat(a[k].replace("Z", "+00:00"))
+
+
 def completer(a, equipe):
     """Calcule les champs dérivés pour les nouveaux articles (les anciens les ont déjà)."""
+    valider(a, equipe)
+    for k in ("titre", "titre_page", "chapo", "extrait_liste", "image_legende", "auteurs_affiches",
+              "date_affichee", "maj_affichee", "temps_lecture"):
+        if a.get(k):
+            a[k] = texte(a[k])
+    a["image_alt"] = attribut(a.get("image_alt", ""))
+    a["tags"] = [texte(t) for t in a.get("tags", [])][:12]
+    if a.get("categories"):
+        a["categories"] = [[k, texte(v)] for k, v in a["categories"]]
     a.setdefault("publie", True)
     noms = [equipe[s]["nom"] for s in a["auteurs"]]
     a.setdefault("auteurs_affiches", " et ".join(noms))
@@ -133,9 +182,8 @@ def completer(a, equipe):
             cats.append(["à-la-une", "À la une"])
         a["categories"] = cats
     a.setdefault("extrait_liste", a.get("chapo") or "")
-    a.setdefault("carte_meta",
-                 f'{a["auteurs_affiches"]}<br>{a["date_affichee"]}<span class="post-card__dot"></span>{a["temps_lecture"]}')
-    a.setdefault("carte_titre", a["titre"])
+    a["carte_meta"] = f'{a["auteurs_affiches"]}<br>{a["date_affichee"]}<span class="post-card__dot"></span>{a["temps_lecture"]}'
+    a["carte_titre"] = a["titre"]
 
 
 def lies_auto(a, articles):
@@ -151,17 +199,19 @@ def lies_auto(a, articles):
 # ------------------------------------------------------------ article
 
 def figure(a):
-    leg = f"\n        <figcaption>{a['image_legende']}</figcaption>" if a.get("image_legende") else ""
-    return (f'      <figure>\n        <img src="../{a["image"]}" alt="{esc(a["image_alt"])}">{leg}\n'
+    leg = f"\n        <figcaption>{texte(a['image_legende'])}</figcaption>" if a.get("image_legende") else ""
+    return (f'      <figure>\n        <img src="../{a["image"]}" alt="{a["image_alt"]}">{leg}\n'
             f"      </figure>")
 
 
 def corps_article(a):
     corps = nettoyer(a["corps"])
     if a.get("figure_auto"):
-        # nouvel article : l'image de couverture se place après le premier paragraphe
-        parties = corps.split("\n\n", 1)
-        corps = parties[0] + "\n\n" + figure(a) + ("\n\n" + parties[1] if len(parties) > 1 else "")
+        # nouvel article : l'image de couverture se place après le premier paragraphe de texte
+        blocs = corps.split("\n\n")
+        k = next((i for i, x in enumerate(blocs) if x.lstrip().startswith("<p>")), len(blocs) - 1)
+        blocs.insert(k + 1, figure(a))
+        corps = "\n\n".join(blocs)
     if a.get("sources"):
         corps += f'\n      <div class="article__sources">\n{nettoyer(a["sources"])}\n      </div>'
     return corps
@@ -283,14 +333,24 @@ def main():
     grille(RACINE / "à-la-une.html", [a for a in publies if a.get("a_la_une")])
     for slug in RUBRIQUES:
         grille(RACINE / f"{slug}.html", [a for a in publies if any(k == slug for k, _ in a["categories"])])
-    for slug in equipe:
+    gabarit_auteur = (RACINE / "_gabarits/auteur.html").read_text(encoding="utf-8")
+    for slug, membre in equipe.items():
         page = RACINE / f"{slug}.html"
-        if page.exists():
-            grille(page, [a for a in publies if slug in a["auteurs"]])
+        if not page.exists():
+            # nouveau rédacteur : sa page est créée à partir de celle des autres
+            role = membre.get("role", "rédacteur").lower()
+            page.write_text(gabarit_auteur.replace("@@NOM@@", esc(membre["nom"])).replace(
+                "@@DESCRIPTION@@", esc(f"Les articles écrits par {membre['nom']}, {role} d’Agora.")), encoding="utf-8")
+        grille(page, [a for a in publies if slug in a["auteurs"]])
 
     # accueil : 1 article en vedette + 3
+    # Les nouveaux articles (publiés depuis l'éditeur) passent en tête, du plus récent
+    # au plus ancien, devant la sélection historique d'accueil.json.
     acc = lire(CONTENU / "accueil.json")
-    choix = [s for s in acc["articles"] if s in articles and articles[s]["publie"]][:4]
+    nouveaux = sorted((a for a in publies if a.get("accueil") and a["slug"] not in acc["articles"]),
+                      key=lambda a: a["publication"], reverse=True)
+    choix = ([a["slug"] for a in nouveaux] +
+             [s for s in acc["articles"] if s in articles and articles[s]["publie"]])[:4]
     cartes = []
     for i, s in enumerate(choix):
         a = articles[s]
