@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Rédaction | Agora</title>
+<link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;700;800&family=Fustat:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="redaction.css">
+</head>
+<body>
+
+<header class="r-header">
+  <a class="r-header__logo" href="#/"><img src="../assets/img/logo-agora.svg" alt="Agora" width="130" height="43"></a>
+  <span class="r-header__titre">Espace rédaction</span>
+  <nav class="r-header__nav" id="nav" hidden>
+    <a href="#/">Mes articles</a>
+    <a href="#/relecture" data-role="chef">À relire</a>
+    <a href="#/equipe" data-role="admin">Équipe</a>
+    <span class="r-header__qui" id="qui"></span>
+    <button type="button" class="r-btn r-btn--ghost" id="deconnexion">Se déconnecter</button>
+  </nav>
+</header>
+
+<main class="r-main" id="app">
+  <p class="r-chargement">Chargement…</p>
+</main>
+
+<div class="r-toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<noscript><p class="r-main">L’espace rédaction nécessite JavaScript.</p></noscript>
+<script src="redaction.js"></script>
+</body>
+</html>
