@@ -1295,7 +1295,7 @@
         if (comptes.some(function (c) { return c.email === email; })) { toast('Un accès existe déjà pour cette adresse e-mail.', true); return; }
         var li = linkedin.value.trim();
         if (li && !/^https:\/\/([a-z]+\.)?linkedin\.com\//.test(li)) { toast('Le lien LinkedIn doit commencer par https://www.linkedin.com/', true); return; }
-        var auteur = signe.checked ? (auteurExistant.value || slugPersonne(n)) : '';
+        var auteur = signe.checked && role.value !== 'admin' ? (auteurExistant.value || slugPersonne(n)) : '';
         var nouveau = auteur && !auteurExistant.value;
         if (nouveau && equipe[auteur]) { toast('Un rédacteur porte déjà ce nom : choisis-le dans la liste.', true); return; }
         occupe(bAjouter, (nouveau ? chargerEquipe(true).then(function (eq) {
@@ -1304,10 +1304,23 @@
         }) : Promise.resolve()).then(function () {
           return api('equipe-ajouter', { nom: n, email: email, role: role.value, auteur: auteur });
         }).then(function () {
-          toast('Accès créé ✔ Un e-mail d’invitation vient d’être envoyé à ' + n + '.');
+          toast((role.value === 'admin' ? 'Administrateur créé' : 'Accès créé') + ' ✔ Un e-mail d’invitation vient d’être envoyé à ' + n + '.');
           route();
         }).catch(function (e) { etat.textContent = ''; cache.equipe = null; toast(e.message, true); }));
       });
+
+      /* un administrateur gère l'espace sans signer d'articles : pas de page rédacteur */
+      var caseSigne = h('label', { class: 'r-case u-bas' }, signe, 'Signe des articles');
+      var infoAdmin = h('p', { class: 'r-aide u-mt18', text: 'Un administrateur gère l’équipe et publie les articles. Il n’a pas de page de rédacteur sur le site.' });
+      var zoneAuteur;
+      function adapterFormulaire() {
+        var admin = role.value === 'admin';
+        caseSigne.hidden = admin;
+        infoAdmin.hidden = !admin;
+        zoneAuteur.hidden = admin || !signe.checked;
+      }
+      role.addEventListener('change', adapterFormulaire);
+      signe.addEventListener('change', adapterFormulaire);
 
       function boutonsCompte(c) {
         if (c.id === session.compte) return null;
@@ -1338,13 +1351,15 @@
           h('h2', { class: 'r-section-titre u-mt0', text: 'Ajouter un membre' }),
           h('p', { class: 'r-aide u-mb12', text: 'La personne reçoit un e-mail qui lui explique comment choisir son mot de passe.' }),
           h('div', { class: 'r-grille' }, champ('Nom complet', nom), champ('Adresse e-mail (sert d’identifiant, jamais publiée)', ident), champ('Rôle', role),
-            h('label', { class: 'r-case u-bas' }, signe, 'Signe des articles')),
-          h('div', { class: 'r-grille r-grille--3 u-mt18' }, champ('Rédacteur', auteurExistant, 'Choisis son nom s’il a déjà des articles sur le site.'), champ('Poste affiché', poste), champ('LinkedIn (facultatif)', linkedin)),
+            caseSigne),
+          infoAdmin,
+          zoneAuteur = h('div', { class: 'r-grille r-grille--3 u-mt18' }, champ('Rédacteur', auteurExistant, 'Choisis son nom s’il a déjà des articles sur le site.'), champ('Poste affiché', poste), champ('LinkedIn (facultatif)', linkedin)),
           h('div', { class: 'r-actions u-mt18' }, bAjouter, etat)),
         h('h2', { class: 'r-section-titre', text: 'Dernières actions' }),
         h('div', { class: 'r-carte' }, h('ul', null, journal.map(function (j) {
           return h('li', { class: 'r-aide', text: new Date(j.quand * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + (j.nom || '') + ' · ' + j.action + (j.detail ? ' · ' + j.detail : '') });
         }))));
+      adapterFormulaire();
     }).catch(erreurVue);
   }
 
