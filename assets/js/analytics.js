@@ -69,6 +69,7 @@
       chargerAnalytics();
     } else {
       effacerCookiesGA();
+      try { localStorage.removeItem('agora-youtube'); } catch (e) {}   // accord YouTube retiré aussi
       if (avant === 'oui' && gaCharge) location.reload();   // décharge GA déjà actif
     }
   }

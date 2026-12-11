@@ -23,17 +23,13 @@
 })();
 
 /* ------------------------- Carrousel des dernières vidéos de la chaîne YouTube
-   Le flux RSS de la chaîne est converti en JSON par rss2json, puis les
-   vignettes défilent en continu. Clic = lecture dans la vignette.          */
+   La liste et les vignettes sont servies par le site lui-même (récupérées par
+   _outils/videos.py à la publication) : le navigateur du visiteur ne contacte
+   YouTube qu'après son accord, au moment de lire une vidéo (RGPD).          */
 (function () {
   var track = document.getElementById('shorts-track');
   var viewport = document.getElementById('shorts-viewport');
   if (!track || !viewport) return;
-
-  var CHANNEL_ID = 'UCtODjOr1u6c_5OelQr7mIYQ';
-  var rssUrl = 'https://www.youtube.com/feeds/videos.xml?channel_id=' + CHANNEL_ID;
-  var apiUrl = 'https://api.rss2json.com/v1/api.json?rss_url=' +
-    encodeURIComponent(rssUrl) + '&_=' + Date.now();
 
   var videos = [];
   var autoScrollSpeed = 1.5;
@@ -42,10 +38,13 @@
   var dragStartX = 0;
   var scrollStartX = 0;
 
-  fetch(apiUrl)
-    .then(function (res) { return res.json(); })
+  fetch('assets/videos/videos.json')
+    .then(function (res) {
+      if (!res.ok) throw new Error('liste de vidéos indisponible');
+      return res.json();
+    })
     .then(function (data) {
-      videos = (data.items || []).slice(0, 15);
+      videos = (data || []).slice(0, 15);
       if (!videos.length) throw new Error('flux vide');
       // Trois copies pour que le défilement paraisse infini.
       track.innerHTML = thumbnails() + thumbnails() + thumbnails();
@@ -57,10 +56,6 @@
       track.innerHTML = '<p class="shorts__status">Impossible de charger les vidéos.</p>';
     });
 
-  function videoIdOf(url) {
-    return url.indexOf('watch?v=') > -1 ? url.split('watch?v=')[1] : url.split('/').pop();
-  }
-
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -69,12 +64,55 @@
 
   function thumbnails() {
     return videos.map(function (item) {
-      var id = videoIdOf(item.link);
-      return '<div class="shorts__item" data-videoid="' + id + '" title="' + esc(item.title) + '">' +
-        '<img src="https://i.ytimg.com/vi/' + id + '/hqdefault.jpg" alt="' + esc(item.title) + '" />' +
+      var id = esc(item.id);
+      return '<div class="shorts__item" data-videoid="' + id + '" title="' + esc(item.titre) + '">' +
+        '<img src="assets/videos/' + id + '.jpg" alt="' + esc(item.titre) + '" />' +
         '<div class="shorts__play"></div></div>';
     }).join('');
   }
+
+  /* Accord du visiteur pour YouTube : demandé une fois, retenu 6 mois, retiré par
+     « Gestion des cookies » > Refuser (voir analytics.js). */
+  var CLE_YOUTUBE = 'agora-youtube';
+  function youtubeAccepte() {
+    try { return Date.now() - Number(localStorage.getItem(CLE_YOUTUBE)) < 1000 * 60 * 60 * 24 * 182; } catch (e) { return false; }
+  }
+  function demanderYoutube(lire, annuler) {
+    var ancienne = document.querySelector('.cookies--video');
+    if (ancienne) ancienne.remove();
+    var focus = document.activeElement;
+    var boite = document.createElement('div');
+    boite.className = 'cookies cookies--video';
+    boite.setAttribute('role', 'dialog');
+    boite.setAttribute('aria-labelledby', 'video-titre');
+    boite.innerHTML =
+      '<div class="cookies__inner">' +
+        '<p class="cookies__titre" id="video-titre">Lire cette vidéo sur YouTube ?</p>' +
+        '<p class="cookies__texte">La vidéo est hébergée par YouTube (Google). En la lisant, vous acceptez que Google ' +
+        'reçoive votre adresse IP et puisse déposer des cookies. Votre choix est retenu 6 mois ; vous pouvez le retirer ' +
+        'via « Gestion des cookies » en bas de page.</p>' +
+        '<div class="cookies__actions">' +
+          '<button type="button" class="cookies__btn" data-video="non">Refuser</button>' +
+          '<button type="button" class="cookies__btn" data-video="oui">Accepter et lire</button>' +
+        '</div>' +
+      '</div>';
+    function fermer(oui) {
+      boite.remove();
+      if (focus && focus.focus) focus.focus();
+      if (!oui) { annuler(); return; }
+      try { localStorage.setItem(CLE_YOUTUBE, String(Date.now())); } catch (e) {}
+      lire();
+    }
+    boite.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-video]');
+      if (b) fermer(b.getAttribute('data-video') === 'oui');
+    });
+    boite.addEventListener('keydown', function (e) { if (e.key === 'Escape') fermer(false); });
+    document.body.appendChild(boite);
+    boite.querySelector('button').focus();
+  }
+
+  var enAttente = false;   // question affichée : on fige le défilement
 
   function setupInteractions() {
     track.querySelectorAll('.shorts__item').forEach(function (thumb) {
@@ -86,11 +124,17 @@
       thumb.addEventListener('click', function (e) {
         e.stopPropagation();
         if (player) return;
+        if (youtubeAccepte()) { lire(); return; }
+        enAttente = true;
+        demanderYoutube(function () { enAttente = false; lire(); }, function () { enAttente = false; isAutoScrolling = true; });
+      });
+
+      function lire() {
         document.querySelectorAll('.shorts__player').forEach(function (p) { p.remove(); });
 
         player = document.createElement('div');
         player.className = 'shorts__player';
-        player.innerHTML = '<iframe src="https://www.youtube.com/embed/' +
+        player.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' +
           thumb.getAttribute('data-videoid') +
           '?autoplay=1&controls=1&modestbranding=1&rel=0" ' +
           'allow="autoplay; encrypted-media" allowfullscreen></iframe>';
@@ -100,7 +144,7 @@
         thumb.addEventListener('mouseleave', function () {
           if (player) { player.remove(); player = null; isAutoScrolling = true; }
         }, { once: true });
-      });
+      }
     });
 
     viewport.addEventListener('mousedown', function (e) {
@@ -118,7 +162,7 @@
 
   function startAutoScroll() {
     (function step() {
-      if (isAutoScrolling && !isDragging) {
+      if (isAutoScrolling && !isDragging && !enAttente) {
         viewport.scrollLeft += autoScrollSpeed;
         // Retour au premier tiers pour boucler sans saut visible.
         if (viewport.scrollLeft >= track.scrollWidth / 3 * 2) {

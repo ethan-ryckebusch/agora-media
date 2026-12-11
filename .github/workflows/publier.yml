@@ -10,6 +10,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"   # chaque nuit : dernières vidéos YouTube du carrousel
 
 permissions:
   contents: read
@@ -31,6 +33,11 @@ jobs:
 
       - name: Installer Pillow (traitement des images)
         run: pip install pillow==11.3.0
+
+      - name: Récupérer les dernières vidéos YouTube
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: python _outils/videos.py
 
       - name: Générer les pages et les métadonnées
         run: |
