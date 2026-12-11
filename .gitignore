@@ -1,2 +1,3 @@
 _serveur/agora-prive/config.php
 *.sqlite*
+.DS_Store

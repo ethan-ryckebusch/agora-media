@@ -434,6 +434,11 @@ function publier(array $c): array {
             if (!$ok) { journal($c, 'publication bloquée', "$b : $nom"); throw new Refus("Publication bloquée : cette proposition modifie un fichier inattendu ($nom). Préviens un administrateur.", 403); }
         }
     }
+    // l'écran de relecture montre un seul article : on refuse d'en publier un second sans qu'il ait été vu
+    if (count(array_filter($fichiers, fn ($f) => preg_match(ARTICLE, nfc($f['filename'])))) > 1) {
+        journal($c, 'publication bloquée', "$b : plusieurs articles");
+        throw new Refus('Publication bloquée : cette proposition contient plusieurs articles, dont certains ne sont pas affichés. Refuse-la et demande un article à la fois.', 403);
+    }
     $v = null;
     foreach (gh('GET', repo("/commits/$sha/check-runs"))['check_runs'] ?? [] as $x) if ($x['name'] === 'Vérifier et générer') { $v = $x; break; }
     if (!$v || $v['status'] !== 'completed') return ['etat' => 'verification'];

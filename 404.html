@@ -9,7 +9,8 @@
 /* Anciennes adresses Wix ou mal formées : on tente de retrouver la bonne page
    avant d'afficher l'erreur. */
 (function () {
-  var p = decodeURIComponent(location.pathname).replace(/\/+$/, '') || '/';
+  // un seul « / » au début : « //autre-site.com » enverrait le visiteur sur un autre site
+  var p = '/' + decodeURIComponent(location.pathname).replace(/^[\/\\]+|\/+$/g, '');
   var cible = null, m;
   if ((m = p.match(/^\/(?:post|blog\/post|articles\/post)\/([^\/]+)$/))) cible = '/article/' + m[1];
   else if ((m = p.match(/^\/article\/([^\/]+)\/.+$/))) cible = '/article/' + m[1];

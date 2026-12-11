@@ -1,0 +1,29 @@
+# Agora — surveille les certificats de sécurité (HTTPS) du site.
+# S'il reste moins de 21 jours, cette vérification échoue et GitHub envoie un e-mail d'alerte.
+
+name: Surveiller les certificats
+
+on:
+  schedule:
+    - cron: "43 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  certificats:
+    name: Vérifier les certificats
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echec=0
+          for site in agora-media.fr www.agora-media.fr; do
+            if curl -sS --retry 3 --retry-delay 20 --retry-all-errors -o /dev/null "https://$site/" \
+               && openssl s_client -connect "$site:443" -servername "$site" </dev/null 2>/dev/null | openssl x509 -noout -enddate -checkend $((21 * 86400)); then
+              echo "$site : certificat valable."
+            else
+              echo "::error::$site : certificat invalide ou valable moins de 21 jours."
+              echec=1
+            fi
+          done
+          exit $echec
