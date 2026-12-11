@@ -482,8 +482,9 @@ function deposerGuide(): array {
     if (lireFichierMain($chemin) !== null) throw new Refus('Un article porte déjà ce nom.', 409);
     limiter('robot-depot', 'guide', 3, 86400);
     $date = gmdate('Y-m-d\TH:i:s\Z');
-    // ni rédacteur ni image : un humain doit les ajouter, donc relire, avant l'envoi en relecture
-    $article = $a + ['extrait_liste' => $a['chapo'], 'rubrique' => $rubrique, 'tags' => array_values($tags), 'auteurs' => [], 'a_la_une' => false, 'image' => '',
+    // signé « La rédaction d'Agora » ; sans image : un humain doit l'ajouter, donc relire, avant l'envoi en relecture
+    $equipe = json_decode((string) lireFichierMain(EQUIPE), true) ?: [];
+    $article = $a + ['extrait_liste' => $a['chapo'], 'rubrique' => $rubrique, 'tags' => array_values($tags), 'auteurs' => isset($equipe['la-redaction']) ? ['la-redaction'] : [], 'a_la_une' => false, 'image' => '',
         'image_legende' => '© ', 'figure_auto' => true, 'accueil' => true, 'publie' => true, 'publication' => $date, 'modification' => $date, 'soumis_par' => 'robot'];
     $entree = ['branche' => 'redaction/robot-' . alea(6), 'message' => 'Guide proposé par le robot : ' . $a['titre'],
         'fichiers' => [['chemin' => $chemin, 'contenu' => json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n"]]];
@@ -491,7 +492,7 @@ function deposerGuide(): array {
     foreach (sql("SELECT email FROM comptes WHERE role IN ('chef', 'admin') AND mdp IS NOT NULL")->fetchAll() as $x) {
         try {
             envoyerMail($x['email'], 'Un guide à relire : ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8'), ['titre' => 'Un nouveau guide à relire',
-                'texte' => ['Bonjour,', 'Le robot rédacteur propose un guide : « ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8') . ' ».', 'Relis-le, vérifie les faits, puis ajoute une image et un rédacteur.'],
+                'texte' => ['Bonjour,', 'Le robot rédacteur propose un guide : « ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8') . ' ».', 'Relis-le, vérifie les faits, puis ajoute une image.'],
                 'bouton' => ['Voir le brouillon', 'https://agora-media.fr/redaction/'], 'note' => ['Rien n’est publié sans ta validation.']]);
         } catch (Throwable) { /* le brouillon est enregistré, l'e-mail n'est qu'une information */ }
     }

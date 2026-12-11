@@ -356,7 +356,8 @@ def main():
             # nouveau rédacteur : sa page est créée à partir de celle des autres
             role = membre.get("role", "rédacteur").lower()
             page.write_text(gabarit_auteur.replace("@@NOM@@", esc(membre["nom"])).replace(
-                "@@DESCRIPTION@@", esc(f"Les articles écrits par {membre['nom']}, {role} d’Agora.")), encoding="utf-8")
+                "@@DESCRIPTION@@", esc("Les guides de la rédaction d’Agora pour comprendre la politique simplement." if membre.get("collectif")
+                                   else f"Les articles écrits par {membre['nom']}, {role} d’Agora.")), encoding="utf-8")
         grille(page, [a for a in publies if slug in a["auteurs"]])
 
     # accueil : 1 article en vedette + 3

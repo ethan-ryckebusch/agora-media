@@ -287,6 +287,9 @@ def organisation():
 
 def personne(slug):
     a = AUTEURS[slug]
+    if a.get("collectif"):   # signature collective (« La rédaction d’Agora »)
+        return {"@type": "Organization", "@id": url("/" + slug) + "#redaction", "name": a["nom"],
+                "url": url("/" + slug), "parentOrganization": {"@id": BASE + "/#organisation"}}
     p = {"@type": "Person", "@id": url("/" + slug) + "#personne", "name": a["nom"],
          "url": url("/" + slug), "jobTitle": a["role"],
          "worksFor": {"@id": BASE + "/#organisation"}}

@@ -1,7 +1,33 @@
 {
- "arnaud-del-socorro": {"nom": "Arnaud Del Socorro", "role": "Rédacteur en chef web", "linkedin": "https://www.linkedin.com/in/arnaud-del-socorro-95ba3a347/"},
- "carla-davailleau": {"nom": "Carla Davailleau", "role": "Rédactrice", "linkedin": "https://www.linkedin.com/in/carla-davailleau-0405b5262/"},
- "lukas-derrou": {"nom": "Lukas Derrou", "role": "Rédacteur en chef réseaux", "linkedin": "https://www.linkedin.com/in/lukas-derrou-0681b3273/"},
- "arthur-birault": {"nom": "Arthur Birault", "role": "Rédacteur", "linkedin": "https://www.linkedin.com/in/arthur-birault"},
- "etienne-domercq": {"nom": "Etienne Domercq", "role": "Rédacteur", "linkedin": null}
+ "arnaud-del-socorro": {
+  "nom": "Arnaud Del Socorro",
+  "role": "Rédacteur en chef web",
+  "linkedin": "https://www.linkedin.com/in/arnaud-del-socorro-95ba3a347/"
+ },
+ "carla-davailleau": {
+  "nom": "Carla Davailleau",
+  "role": "Rédactrice",
+  "linkedin": "https://www.linkedin.com/in/carla-davailleau-0405b5262/"
+ },
+ "lukas-derrou": {
+  "nom": "Lukas Derrou",
+  "role": "Rédacteur en chef réseaux",
+  "linkedin": "https://www.linkedin.com/in/lukas-derrou-0681b3273/"
+ },
+ "arthur-birault": {
+  "nom": "Arthur Birault",
+  "role": "Rédacteur",
+  "linkedin": "https://www.linkedin.com/in/arthur-birault"
+ },
+ "etienne-domercq": {
+  "nom": "Etienne Domercq",
+  "role": "Rédacteur",
+  "linkedin": null
+ },
+ "la-redaction": {
+  "nom": "La rédaction d’Agora",
+  "role": "Rédaction",
+  "linkedin": null,
+  "collectif": true
+ }
 }

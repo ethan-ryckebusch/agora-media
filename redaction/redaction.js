@@ -724,7 +724,7 @@
         enCours.length ? h('div', { class: 'r-liste' }, enCours.map(function (p) {
           var st = statutProposition(p);
           return ligne(urlImage(p.article.image), texteBrut(p.article.titre),
-            (p.article.soumis_par === 'robot' && !p.article.auteurs.length ? 'Proposé par le robot' : nomsAuteurs(p.article.auteurs)) + ' · ' + (RUBRIQUES[p.article.rubrique] || ''),
+            (p.article.fiche_relecture ? 'Proposé par le robot' : nomsAuteurs(p.article.auteurs)) + ' · ' + (RUBRIQUES[p.article.rubrique] || ''),
             st, [h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Modifier'),
               estChef() && p.pr ? h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire') : null,
               boutonSupprimer(p)], st.note);
@@ -1115,7 +1115,7 @@
       ctx.existant ? h('p', { class: 'r-sous-titre', text: 'Tes modifications seront relues avant d’être mises en ligne.' }) : h('p', { class: 'r-sous-titre', text: 'Ton article sera relu par un rédacteur en chef avant publication.' }),
       a.fiche_relecture ? h('details', { class: 'r-carte r-fiche', open: true },
         h('summary', { class: 'r-section-titre u-mt0', text: 'Fiche de relecture du robot' }),
-        h('p', { class: 'r-aide u-mb12', text: 'Vérifie ces points, choisis le rédacteur et ajoute une image. Cette fiche disparaît à l’envoi en relecture.' }),
+        h('p', { class: 'r-aide u-mb12', text: 'Vérifie ces points et ajoute une image. Cette fiche disparaît à l’envoi en relecture.' }),
         h('div', { class: 'r-fiche__texte', text: a.fiche_relecture })) : null,
       h('div', { class: 'r-carte' },
         h('div', { class: 'r-champ r-champ--titre' }, h('span', { text: 'Titre de l’article' }), titre),
