@@ -78,6 +78,13 @@ def main():
     dates_des_videos()
     flux = ET.fromstring(telecharger(f"https://www.youtube.com/feeds/videos.xml?channel_id={CHAINE}"))
     videos = []
+    fichier = DOSSIER / "infos.json"   # dates de mise en ligne, gardées pour les vidéos intégrées aux articles
+    infos = json.loads(fichier.read_text(encoding="utf-8")) if fichier.exists() else {}
+    for e in flux.findall("a:entry", NS):
+        ident, date = e.findtext("yt:videoId", "", NS), e.findtext("a:published", "", NS)
+        if ident and date:
+            infos.setdefault(ident, date)
+    fichier.write_text(json.dumps(infos, indent=1) + "\n", encoding="utf-8")
     for e in flux.findall("a:entry", NS)[:MAXIMUM]:
         ident = e.findtext("yt:videoId", "", NS)
         if not re.fullmatch(r"[\w-]{11}", ident, re.ASCII):
