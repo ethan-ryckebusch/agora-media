@@ -31,6 +31,7 @@ header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 header('X-Robots-Tag: noindex');
 header('Referrer-Policy: no-referrer');
+header_remove('X-Powered-By');
 
 set_exception_handler(function (Throwable $e) {
     if ($e instanceof Refus) repondre(['erreur' => $e->getMessage()], $e->statut);
@@ -453,6 +454,50 @@ function publier(array $c): array {
     return ['etat' => 'publie'];
 }
 
+/* ------------------------------------------------------------ robot rédacteur
+ * Sa clé ne permet qu'une chose : déposer un brouillon de guide, jamais le proposer ni le publier. */
+function reglages(): void { sql('CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)'); }
+function deposerGuide(): array {
+    global $entree;
+    limiter('robot-ip', ip(), 20, 3600);
+    reglages();
+    $attendu = sql("SELECT valeur FROM reglages WHERE cle = 'robot'")->fetchColumn();
+    $cle = $_SERVER['HTTP_X_AGORA_ROBOT'] ?? '';
+    if (!$attendu || !is_string($cle) || !hash_equals((string) $attendu, hash('sha256', $cle))) throw new Refus('Accès refusé.', 403);
+    if (!empty($entree['test'])) return ['ok' => true];
+    $slug = nfc(champ('slug', 200));
+    if (!preg_match('~^[\p{Ll}\p{N}]+(-[\p{Ll}\p{N}]+)*$~uD', $slug) || mb_strlen($slug) > 90) throw new Refus('Nom de guide invalide.');
+    $rubrique = champ('rubrique', 40);
+    if (!in_array($rubrique, ['société', 'économie', 'international', 'histoire', 'institutions'], true)) throw new Refus('Rubrique invalide.');
+    $a = [];
+    foreach (['titre' => 200, 'chapo' => 1500, 'corps' => 60000, 'sources' => 20000, 'image_alt' => 400, 'fiche_relecture' => 12000] as $k => $max) {
+        $a[$k] = trim(champ($k, $max));
+        if ($a[$k] === '') throw new Refus("Guide incomplet : $k.");
+    }
+    foreach (['titre', 'chapo', 'image_alt'] as $k) $a[$k] = htmlspecialchars($a[$k], ENT_NOQUOTES, 'UTF-8');
+    $tags = $entree['tags'] ?? [];
+    if (!is_array($tags) || count($tags) > 8) throw new Refus('Mots-clés invalides.');
+    foreach ($tags as $t) if (!is_string($t) || mb_strlen($t) > 60) throw new Refus('Mots-clés invalides.');
+    $chemin = "_contenu/articles/$slug.json";
+    if (lireFichierMain($chemin) !== null) throw new Refus('Un article porte déjà ce nom.', 409);
+    limiter('robot-depot', 'guide', 3, 86400);
+    $date = gmdate('Y-m-d\TH:i:s\Z');
+    // ni rédacteur ni image : un humain doit les ajouter, donc relire, avant l'envoi en relecture
+    $article = $a + ['extrait_liste' => $a['chapo'], 'rubrique' => $rubrique, 'tags' => array_values($tags), 'auteurs' => [], 'a_la_une' => false, 'image' => '',
+        'image_legende' => '© ', 'figure_auto' => true, 'accueil' => true, 'publie' => true, 'publication' => $date, 'modification' => $date, 'soumis_par' => 'robot'];
+    $entree = ['branche' => 'redaction/robot-' . alea(6), 'message' => 'Guide proposé par le robot : ' . $a['titre'],
+        'fichiers' => [['chemin' => $chemin, 'contenu' => json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n"]]];
+    enregistrer(['id' => 'robot', 'nom' => 'Robot rédacteur', 'role' => 'redacteur', 'auteur' => null]);
+    foreach (sql("SELECT email FROM comptes WHERE role IN ('chef', 'admin') AND mdp IS NOT NULL")->fetchAll() as $x) {
+        try {
+            envoyerMail($x['email'], 'Un guide à relire : ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8'), ['titre' => 'Un nouveau guide à relire',
+                'texte' => ['Bonjour,', 'Le robot rédacteur propose un guide : « ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8') . ' ».', 'Relis-le, vérifie les faits, puis ajoute une image et un rédacteur.'],
+                'bouton' => ['Voir le brouillon', 'https://agora-media.fr/redaction/'], 'note' => ['Rien n’est publié sans ta validation.']]);
+        } catch (Throwable) { /* le brouillon est enregistré, l'e-mail n'est qu'une information */ }
+    }
+    return ['ok' => true];
+}
+
 /* ------------------------------------------------------------ actions */
 function nomPropre(string $n): string {
     $n = trim(preg_replace('/\s+/u', ' ', $n));
@@ -576,6 +621,18 @@ $actions = [
         journal($c, 'accès supprimé', $x['nom']);
         return ['ok' => true];
     },
+
+    'robot' => fn () => deposerGuide(),
+    'robot-etat' => function () { exiger('admin'); reglages(); return ['actif' => (bool) sql("SELECT 1 FROM reglages WHERE cle = 'robot'")->fetch()]; },
+    'robot-cle' => function () {
+        $c = exiger('admin');
+        reglages();
+        $cle = 'agora-robot-' . alea(24);
+        sql("INSERT OR REPLACE INTO reglages VALUES ('robot', ?)", [hash('sha256', $cle)]);
+        journal($c, 'clé du robot créée');
+        return ['cle' => $cle];   // affichée une seule fois : seule son empreinte est gardée
+    },
+    'robot-couper' => function () { $c = exiger('admin'); reglages(); sql("DELETE FROM reglages WHERE cle = 'robot'"); journal($c, 'robot coupé'); return ['ok' => true]; },
 
     // lecture du dépôt (public), avec une liste fermée d'adresses
     'lire' => function () {

@@ -724,7 +724,7 @@
         enCours.length ? h('div', { class: 'r-liste' }, enCours.map(function (p) {
           var st = statutProposition(p);
           return ligne(urlImage(p.article.image), texteBrut(p.article.titre),
-            nomsAuteurs(p.article.auteurs) + ' · ' + (RUBRIQUES[p.article.rubrique] || ''),
+            (p.article.soumis_par === 'robot' && !p.article.auteurs.length ? 'Proposé par le robot' : nomsAuteurs(p.article.auteurs)) + ' · ' + (RUBRIQUES[p.article.rubrique] || ''),
             st, [h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Modifier'),
               estChef() && p.pr ? h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire') : null,
               boutonSupprimer(p)], st.note);
@@ -1023,6 +1023,7 @@
       var slug = a.slug || slugifier(t);
       var n = JSON.parse(origine);
       delete n.slug;
+      if (verifier) delete n.fiche_relecture;   /* notes du robot : utiles au relecteur, jamais publiées */
       n.titre = texteBrut(a.titre).trim() === t ? a.titre : escTexte(t);
       n.rubrique = rubrique.value;
       n.auteurs = [auteur1.value].concat(auteur2.value ? [auteur2.value] : []);
@@ -1112,6 +1113,10 @@
       h('a', { href: '#/', class: 'r-aide' }, '← Mes articles'),
       h('h1', { class: 'r-titre-page u-mt10', text: ctx.existant ? 'Modifier un article' : (ctx.branche ? 'Brouillon' : 'Nouvel article') }),
       ctx.existant ? h('p', { class: 'r-sous-titre', text: 'Tes modifications seront relues avant d’être mises en ligne.' }) : h('p', { class: 'r-sous-titre', text: 'Ton article sera relu par un rédacteur en chef avant publication.' }),
+      a.fiche_relecture ? h('details', { class: 'r-carte r-fiche', open: true },
+        h('summary', { class: 'r-section-titre u-mt0', text: 'Fiche de relecture du robot' }),
+        h('p', { class: 'r-aide u-mb12', text: 'Vérifie ces points, choisis le rédacteur et ajoute une image. Cette fiche disparaît à l’envoi en relecture.' }),
+        h('div', { class: 'r-fiche__texte', text: a.fiche_relecture })) : null,
       h('div', { class: 'r-carte' },
         h('div', { class: 'r-champ r-champ--titre' }, h('span', { text: 'Titre de l’article' }), titre),
         h('div', { class: 'u-mt18' }, champ('Chapô', chapo, 'Le résumé accrocheur affiché dans les cartes d’articles et dans Google (2 à 4 phrases).')),
@@ -1274,10 +1279,36 @@
     });
   }
 
+  /* Le robot rédacteur dépose des brouillons de guides. Sa clé ne lui permet rien d'autre. */
+  function carteRobot(actif) {
+    var zone = h('div', { class: 'u-mt16' });
+    var bCle = h('button', { type: 'button', class: 'r-btn' + (actif ? ' r-btn--clair' : '') }, actif ? 'Remplacer la clé' : 'Créer la clé');
+    bCle.addEventListener('click', function () {
+      confirmer(actif ? 'Remplacer la clé du robot ?' : 'Activer le robot ?', actif ? 'L’ancienne clé ne fonctionnera plus.' : 'Il pourra déposer des brouillons, mais jamais publier.', actif ? 'Remplacer' : 'Activer').then(function (oui) {
+        if (!oui) return;
+        occupe(bCle, api('robot-cle').then(function (x) {
+          vider(zone).appendChild(h('div', { class: 'r-secret' }, h('span', { class: 'r-aide', text: 'Clé créée. Elle ne sera plus affichée.' }), h('button', { type: 'button', class: 'r-btn', onclick: function () {
+            navigator.clipboard.writeText(x.cle).then(function () { toast('Clé copiée.'); }, function () { toast('Copie impossible : autorise le presse-papiers.', true); });
+          } }, 'Copier la clé')));
+        }).catch(function (e) { toast(e.message, true); }));
+      });
+    });
+    var bCouper = h('button', { type: 'button', class: 'r-btn r-btn--rouge' }, 'Couper');
+    bCouper.addEventListener('click', function () {
+      confirmer('Couper l’accès du robot ?', 'Il ne pourra plus déposer de guides.', 'Couper', true).then(function (oui) {
+        if (oui) occupe(bCouper, api('robot-couper').then(function () { toast('Robot coupé ✔'); route(); }).catch(function (e) { toast(e.message, true); }));
+      });
+    });
+    return h('div', { class: 'r-carte u-mt32' },
+      h('h2', { class: 'r-section-titre u-mt0', text: 'Robot rédacteur' }),
+      h('p', { class: 'r-aide u-mb12', text: (actif ? 'Actif. ' : 'Inactif. ') + 'Il propose des guides en brouillon. Un rédacteur en chef les relit, les complète et décide de les publier.' }),
+      h('div', { class: 'r-actions' }, bCle, actif ? bCouper : null), zone);
+  }
+
   function vueEquipe() {
     if (!estAdmin()) { location.hash = '#/'; return; }
     afficher(h('p', { class: 'r-chargement', text: 'Chargement de l’équipe…' }));
-    Promise.all([api('equipe'), chargerEquipe(true)]).then(function (r) {
+    Promise.all([api('equipe'), chargerEquipe(true), api('robot-etat').catch(function () { return null; })]).then(function (r) {
       var comptes = r[0].comptes, journal = r[0].journal, equipe = r[1];
       var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
       var nom = h('input', { type: 'text', maxlength: '80' });
@@ -1355,6 +1386,7 @@
           infoAdmin,
           zoneAuteur = h('div', { class: 'r-grille r-grille--3 u-mt18' }, champ('Rédacteur', auteurExistant, 'Choisis son nom s’il a déjà des articles sur le site.'), champ('Poste affiché', poste), champ('LinkedIn (facultatif)', linkedin)),
           h('div', { class: 'r-actions u-mt18' }, bAjouter, etat)),
+        r[2] ? carteRobot(r[2].actif) : null,
         h('h2', { class: 'r-section-titre', text: 'Dernières actions' }),
         h('div', { class: 'r-carte' }, h('ul', null, journal.map(function (j) {
           return h('li', { class: 'r-aide', text: new Date(j.quand * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + (j.nom || '') + ' · ' + j.action + (j.detail ? ' · ' + j.detail : '') });

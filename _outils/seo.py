@@ -37,7 +37,7 @@ NOM = "Agora"
 SLOGAN = "La politique expliquée simplement"
 EMAIL = "contact.mediaagora@gmail.com"
 GOOGLE_VERIFICATION = "RP5AmPCw5wuk47BAy5FT0ywZxmiY9xhnVK0wH49ZY08"  # repris de l'ancien site Wix
-LOGO = BASE + "/assets/img/apple-touch-icon.png"
+LOGO = f"{BASE}/assets/img/logo-carre.png"
 IMAGE_DEFAUT = "/assets/img/partage/agora.jpg"
 
 RESEAUX = [
@@ -271,8 +271,12 @@ def organisation():
         "@type": "NewsMediaOrganization",
         "@id": BASE + "/#organisation",
         "name": NOM,
+        "alternateName": ["Agora Média", "agora-media.fr"],   # distingue Agora de ses homonymes
+        "description": "Agora est un média de vulgarisation politique : actualité, institutions, élections et débats de société expliqués simplement, sans parti pris.",
+        "slogan": "Questionner. Comprendre. Débattre.",
+        "knowsAbout": ["Vulgarisation politique", "Politique française", "Institutions françaises", "Élections", "Débats de société", "Géopolitique"],
         "url": BASE + "/",
-        "logo": {"@type": "ImageObject", "url": LOGO, "width": 180, "height": 180},
+        "logo": {"@type": "ImageObject", "url": LOGO, "width": 512, "height": 512},
         "email": EMAIL,
         "sameAs": RESEAUX,
         "publishingPrinciples": url("/à-propos"),
@@ -397,7 +401,7 @@ def traiter_page(fichier, articles, par_slug):
         extra.append(f'<meta name="google-site-verification" content="{GOOGLE_VERIFICATION}">')
         donnees = [
             organisation(),
-            {"@type": "WebSite", "@id": BASE + "/#site", "name": NOM, "alternateName": f"{NOM} — {SLOGAN}",
+            {"@type": "WebSite", "@id": BASE + "/#site", "name": NOM, "alternateName": ["Agora Média", f"{NOM} — {SLOGAN}", "agora-media.fr"],
              "url": BASE + "/", "inLanguage": "fr-FR", "publisher": {"@id": BASE + "/#organisation"}},
         ]
 

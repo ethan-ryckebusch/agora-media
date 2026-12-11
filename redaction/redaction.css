@@ -365,3 +365,7 @@ p { margin: 0; }
 
 .r-grille { align-items: start; }
 .r-grille.u-fin { align-items: end; }
+
+/* Fiche de relecture des guides du robot */
+.r-fiche summary { cursor: pointer; }
+.r-fiche__texte { white-space: pre-wrap; line-height: 1.55; }
