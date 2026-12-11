@@ -22,6 +22,75 @@
   });
 })();
 
+/* ------------------------------------------- Accord du visiteur pour YouTube */
+var agoraYoutube = (function () {
+  /* Accord du visiteur pour YouTube : donné avec les cookies (analytics.js). S'il ne les a
+     pas acceptés, on le redemande pour les vidéos seulement ; ce choix est retenu 6 mois
+     et retiré par « Gestion des cookies » > Refuser. */
+  var CLE_YOUTUBE = 'agora-youtube';
+  function youtubeAccepte() {
+    if (window.agoraConsentement && window.agoraConsentement() === 'oui') return true;
+    try { return Date.now() - Number(localStorage.getItem(CLE_YOUTUBE)) < 1000 * 60 * 60 * 24 * 182; } catch (e) { return false; }
+  }
+  function demanderYoutube(lire, annuler) {
+    var ancienne = document.querySelector('.cookies--video');
+    if (ancienne) ancienne.remove();
+    var focus = document.activeElement;
+    var boite = document.createElement('div');
+    boite.className = 'cookies cookies--video';
+    boite.setAttribute('role', 'dialog');
+    boite.setAttribute('aria-labelledby', 'video-titre');
+    boite.innerHTML =
+      '<div class="cookies__inner">' +
+        '<button type="button" class="cookies__fermer" data-video="non" aria-label="Fermer sans lire la vidéo">×</button>' +
+        '<p class="cookies__titre" id="video-titre">Lire cette vidéo sur YouTube ?</p>' +
+        '<p class="cookies__texte">La vidéo est hébergée par YouTube (Google). En la lisant, vous acceptez que Google ' +
+        'reçoive votre adresse IP et puisse déposer des cookies. Votre choix est retenu 6 mois ; vous pouvez le retirer ' +
+        'via « Gestion des cookies » en bas de page.</p>' +
+        '<div class="cookies__actions">' +
+          '<button type="button" class="cookies__btn" data-video="non">Refuser</button>' +
+          '<button type="button" class="cookies__btn" data-video="oui">Accepter et lire</button>' +
+        '</div>' +
+      '</div>';
+    function fermer(oui) {
+      boite.remove();
+      if (focus && focus.focus) focus.focus();
+      if (!oui) { annuler(); return; }
+      try { localStorage.setItem(CLE_YOUTUBE, String(Date.now())); } catch (e) {}
+      lire();
+    }
+    boite.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-video]');
+      if (b) fermer(b.getAttribute('data-video') === 'oui');
+    });
+    boite.addEventListener('keydown', function (e) { if (e.key === 'Escape') fermer(false); });
+    document.body.appendChild(boite);
+    boite.querySelector('.cookies__btn').focus();
+  }
+
+  return { accepte: youtubeAccepte, demander: demanderYoutube };
+})();
+
+/* ---------------------------------------------- Vidéo intégrée à un article */
+(function () {
+  document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
+    function lire() {
+      var cadre = document.createElement('iframe');
+      cadre.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(bouton.getAttribute('data-videoid')) + '?autoplay=1&rel=0';
+      cadre.title = bouton.getAttribute('aria-label');
+      cadre.allow = 'autoplay; encrypted-media';
+      cadre.allowFullscreen = true;
+      var boite = document.createElement('div');
+      boite.className = 'shorts__item article-video__lire';
+      boite.appendChild(cadre);
+      bouton.replaceWith(boite);
+    }
+    bouton.addEventListener('click', function () {
+      if (agoraYoutube.accepte()) lire(); else agoraYoutube.demander(lire, function () {});
+    });
+  });
+})();
+
 /* ------------------------- Carrousel des dernières vidéos de la chaîne YouTube
    La liste et les vignettes sont servies par le site lui-même (récupérées par
    _outils/videos.py à la publication) : le navigateur du visiteur ne contacte
@@ -71,50 +140,6 @@
     }).join('');
   }
 
-  /* Accord du visiteur pour YouTube : donné avec les cookies (analytics.js). S'il ne les a
-     pas acceptés, on le redemande pour les vidéos seulement ; ce choix est retenu 6 mois
-     et retiré par « Gestion des cookies » > Refuser. */
-  var CLE_YOUTUBE = 'agora-youtube';
-  function youtubeAccepte() {
-    if (window.agoraConsentement && window.agoraConsentement() === 'oui') return true;
-    try { return Date.now() - Number(localStorage.getItem(CLE_YOUTUBE)) < 1000 * 60 * 60 * 24 * 182; } catch (e) { return false; }
-  }
-  function demanderYoutube(lire, annuler) {
-    var ancienne = document.querySelector('.cookies--video');
-    if (ancienne) ancienne.remove();
-    var focus = document.activeElement;
-    var boite = document.createElement('div');
-    boite.className = 'cookies cookies--video';
-    boite.setAttribute('role', 'dialog');
-    boite.setAttribute('aria-labelledby', 'video-titre');
-    boite.innerHTML =
-      '<div class="cookies__inner">' +
-        '<button type="button" class="cookies__fermer" data-video="non" aria-label="Fermer sans lire la vidéo">×</button>' +
-        '<p class="cookies__titre" id="video-titre">Lire cette vidéo sur YouTube ?</p>' +
-        '<p class="cookies__texte">La vidéo est hébergée par YouTube (Google). En la lisant, vous acceptez que Google ' +
-        'reçoive votre adresse IP et puisse déposer des cookies. Votre choix est retenu 6 mois ; vous pouvez le retirer ' +
-        'via « Gestion des cookies » en bas de page.</p>' +
-        '<div class="cookies__actions">' +
-          '<button type="button" class="cookies__btn" data-video="non">Refuser</button>' +
-          '<button type="button" class="cookies__btn" data-video="oui">Accepter et lire</button>' +
-        '</div>' +
-      '</div>';
-    function fermer(oui) {
-      boite.remove();
-      if (focus && focus.focus) focus.focus();
-      if (!oui) { annuler(); return; }
-      try { localStorage.setItem(CLE_YOUTUBE, String(Date.now())); } catch (e) {}
-      lire();
-    }
-    boite.addEventListener('click', function (e) {
-      var b = e.target.closest('[data-video]');
-      if (b) fermer(b.getAttribute('data-video') === 'oui');
-    });
-    boite.addEventListener('keydown', function (e) { if (e.key === 'Escape') fermer(false); });
-    document.body.appendChild(boite);
-    boite.querySelector('.cookies__btn').focus();
-  }
-
   var enAttente = false;   // question affichée : on fige le défilement
 
   function setupInteractions() {
@@ -127,9 +152,9 @@
       thumb.addEventListener('click', function (e) {
         e.stopPropagation();
         if (player) return;
-        if (youtubeAccepte()) { lire(); return; }
+        if (agoraYoutube.accepte()) { lire(); return; }
         enAttente = true;
-        demanderYoutube(function () { enAttente = false; lire(); }, function () { enAttente = false; isAutoScrolling = true; });
+        agoraYoutube.demander(function () { enAttente = false; lire(); }, function () { enAttente = false; isAutoScrolling = true; });
       });
 
       function lire() {

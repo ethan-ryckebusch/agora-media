@@ -137,6 +137,14 @@ SLUG = re.compile(r"^[\w-]+$")
 IMAGE = re.compile(r"^assets/img/articles/[\w.-]+\.(jpe?g|png|webp|avif)$", re.I)
 
 
+VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def attend_photo(a):
+    """Guide du robot pas encore illustré : la proposition est acceptée, mais rien n'est publié."""
+    return a.get("soumis_par") == "robot" and not a.get("image")
+
+
 def valider(a, equipe):
     """Refuse toute donnée malformée : la vérification GitHub échoue et rien n'est publié."""
     def non(msg):
@@ -149,6 +157,11 @@ def valider(a, equipe):
         non("rubrique inconnue")
     if not a.get("auteurs") or any(s not in equipe for s in a["auteurs"]):
         non("rédacteur inconnu")
+    v = a.get("video")
+    if v is not None and not (isinstance(v, dict) and VIDEO.match(str(v.get("id", ""))) and v.get("titre")):
+        non("vidéo invalide")
+    if attend_photo(a):
+        return
     if not IMAGE.match(a.get("image", "")):
         non("chemin d'image invalide")
     if not (RACINE / a["image"]).exists():
@@ -175,6 +188,8 @@ def completer(a, equipe):
     if a.get("categories"):
         a["categories"] = [[k, texte(v)] for k, v in a["categories"]]
     a.setdefault("publie", True)
+    if attend_photo(a):
+        a["publie"] = False
     noms = [equipe[s]["nom"] for s in a["auteurs"]]
     a.setdefault("auteurs_affiches", " et ".join(noms))
     a.setdefault("titre_page", f"{a['titre']} | Agora")
@@ -214,6 +229,17 @@ def figure(a):
             f"      </figure>")
 
 
+def figure_video(v):
+    """Vignette servie par le site ; YouTube n'est contacté qu'au clic, après accord (site.js)."""
+    if not (RACINE / f"assets/videos/{v['id']}.jpg").exists():
+        return ""   # vignette pas encore récupérée : la vidéo apparaîtra à la prochaine génération
+    titre = attribut(v["titre"])
+    return (f'      <figure class="article-video">\n'
+            f'        <button type="button" class="shorts__item article-video__lire" data-videoid="{v["id"]}" aria-label="Lire la vidéo : {titre}">'
+            f'<img src="../assets/videos/{v["id"]}.jpg" alt=""><span class="shorts__play"></span></button>\n'
+            f'        <figcaption>En vidéo : {texte(v["titre"])}</figcaption>\n      </figure>')
+
+
 def corps_article(a):
     corps = nettoyer(a["corps"])
     if a.get("figure_auto"):
@@ -222,6 +248,12 @@ def corps_article(a):
         k = next((i for i, x in enumerate(blocs) if x.lstrip().startswith("<p>")), len(blocs) - 1)
         blocs.insert(k + 1, figure(a))
         corps = "\n\n".join(blocs)
+    if a.get("video"):
+        # vidéo d'Agora : à la fin de la première partie (avant le deuxième intertitre)
+        blocs = corps.split("\n\n")
+        titres = [i for i, x in enumerate(blocs) if x.lstrip().startswith("<h2>")]
+        blocs.insert(titres[1] if len(titres) > 1 else len(blocs), figure_video(a["video"]))
+        corps = "\n\n".join(b for b in blocs if b)
     if a.get("sources"):
         corps += f'\n      <div class="article__sources">\n{nettoyer(a["sources"])}\n      </div>'
     return corps

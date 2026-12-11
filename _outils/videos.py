@@ -31,27 +31,46 @@ def telecharger(url):
         return r.read(5_000_000)
 
 
+def vignette_ok(ident):
+    """Récupère la vignette si besoin ; vrai si elle est disponible."""
+    vignette = DOSSIER / f"{ident}.jpg"
+    if not vignette.exists():
+        try:
+            image = Image.open(io.BytesIO(telecharger(f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg")))
+            image.convert("RGB").save(vignette, "JPEG", quality=82, optimize=True)
+        except Exception as err:
+            print(f"Vignette {ident} ignorée : {err}")
+            return False
+    return True
+
+
+def videos_des_articles():
+    """Vidéos intégrées dans les articles (champ « video »)."""
+    ids = set()
+    for f in (DOSSIER.parent.parent / "_contenu/articles").glob("*.json"):
+        v = json.loads(f.read_text(encoding="utf-8")).get("video") or {}
+        if re.fullmatch(r"[\w-]{11}", str(v.get("id", "")), re.ASCII):
+            ids.add(v["id"])
+    return ids
+
+
 def main():
-    flux = ET.fromstring(telecharger(f"https://www.youtube.com/feeds/videos.xml?channel_id={CHAINE}"))
     DOSSIER.mkdir(parents=True, exist_ok=True)
+    for ident in videos_des_articles():
+        vignette_ok(ident)
+    flux = ET.fromstring(telecharger(f"https://www.youtube.com/feeds/videos.xml?channel_id={CHAINE}"))
     videos = []
     for e in flux.findall("a:entry", NS)[:MAXIMUM]:
         ident = e.findtext("yt:videoId", "", NS)
         if not re.fullmatch(r"[\w-]{11}", ident, re.ASCII):
             continue
-        vignette = DOSSIER / f"{ident}.jpg"
-        if not vignette.exists():
-            try:
-                image = Image.open(io.BytesIO(telecharger(f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg")))
-                image.convert("RGB").save(vignette, "JPEG", quality=82, optimize=True)
-            except Exception as err:
-                print(f"Vignette {ident} ignorée : {err}")
-                continue
+        if not vignette_ok(ident):
+            continue
         videos.append({"id": ident, "titre": e.findtext("a:title", "", NS)})
     if not videos:
         raise RuntimeError("aucune vidéo dans le flux")
     (DOSSIER / "videos.json").write_text(json.dumps(videos, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    gardes = {v["id"] for v in videos}
+    gardes = {v["id"] for v in videos} | videos_des_articles()
     for f in DOSSIER.glob("*.jpg"):
         if f.stem not in gardes:
             f.unlink()

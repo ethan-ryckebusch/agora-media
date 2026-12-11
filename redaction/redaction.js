@@ -549,6 +549,9 @@
 
   /* ================================================================ rendu (aperçu identique au site) */
 
+  /* L'aperçu ne peut exécuter aucun script ; seuls ses liens peuvent ouvrir un nouvel onglet. */
+  var BAC = 'allow-same-origin allow-popups allow-popups-to-escape-sandbox';
+
   function rendreArticle(a, gabarit, imageLocale) {
     var corps = a.corps || '';
     if (a.figure_auto && a.image) {
@@ -559,6 +562,12 @@
       var k = blocs.findIndex(function (x) { return /^\s*<p>/.test(x); });
       blocs.splice(k < 0 ? blocs.length : k + 1, 0, fig);
       corps = blocs.join('\n\n');
+    }
+    if (a.video) {
+      var parts = corps.split('\n\n'), titres = [];
+      parts.forEach(function (x, i) { if (/^\s*<h2>/.test(x)) titres.push(i); });
+      parts.splice(titres.length > 1 ? titres[1] : parts.length, 0, '<figure class="article-video"><a class="shorts__item article-video__lire" href="https://www.youtube.com/shorts/' + esc(a.video.id) + '"><span class="shorts__play"></span></a><figcaption>En vidéo : ' + escTexte(texteBrut(a.video.titre)) + '</figcaption></figure>');
+      corps = parts.join('\n\n');
     }
     if (a.sources) corps += '\n      <div class="article__sources">\n' + a.sources + '\n      </div>';
     var cats = [];
@@ -585,6 +594,14 @@
     page = page.replace(/(href|src)="\.\.\/([^"]*)"/g, function (m, attr, p) {
       if (imageLocale && attr === 'src' && p === a.image) return 'src="' + imageLocale + '"';
       return attr + '="' + new URL('../' + p, base).href + '"';
+    });
+    /* liens de l'aperçu : adresse complète, ouverts dans un nouvel onglet */
+    page = page.replace(/<a ([^>]*?)href="([^"]*)"([^>]*)>/g, function (m, avant, adresse, apres) {
+      if (/^#/.test(adresse)) return m;
+      var complete;
+      try { complete = new URL(adresse.replace(/&amp;/g, '&'), base).href; } catch (e) { return m; }
+      if (!/^(https?|mailto):/.test(complete)) return m;
+      return '<a ' + (avant + apres).replace(/\s*(target|rel)="[^"]*"/g, '') + ' href="' + esc(complete) + '" target="_blank" rel="noopener noreferrer">';
     });
     return page.replace(/<script[\s\S]*?<\/script>/g, '');
   }
@@ -712,7 +729,8 @@
       var articles = r[0], props = r[1].filter(function (p) { return p.type === 'article'; });
       var moi = session.auteur;
       var miens = function (a) { return estChef() || (moi && a.auteurs.indexOf(moi) >= 0) || a.soumis_par === session.compte; };
-      var enCours = props.filter(function (p) { return miens(p.article); });
+      /* les guides du robot sont dans « À relire » */
+      var enCours = props.filter(function (p) { return miens(p.article) && !(p.pr && p.article.soumis_par === 'robot'); });
       var publies = articles.filter(miens);
 
       afficher(
@@ -909,6 +927,12 @@
     }).then(formulaire).catch(erreurVue);
   }
 
+  /* Identifiant d'une vidéo YouTube à partir de son adresse (shorts, watch, youtu.be). */
+  function idVideo(v) {
+    var m = String(v).trim().match(/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:shorts\/|watch\?(?:[^#]*&)?v=|embed\/)|youtu\.be\/)([\w-]{11})(?:[?&#\/].*)?$/);
+    return m ? m[1] : null;
+  }
+
   function formulaire(ctx) {
     var a = ctx.article || { titre: '', chapo: '', rubrique: '', auteurs: session.auteur ? [session.auteur] : [], tags: [], a_la_une: false, corps: '', sources: '', image: '', image_alt: '', image_legende: '© ', figure_auto: true };
     var origine = JSON.stringify(a);
@@ -964,6 +988,9 @@
     cadrage.addEventListener('change', chargerImage);
 
     var anciens = !a.figure_auto && ctx.existant;
+    var videoUrl = h('input', { type: 'url', placeholder: 'https://www.youtube.com/shorts/…', value: a.video ? 'https://www.youtube.com/shorts/' + a.video.id : '' });
+    var videoTitre = h('input', { type: 'text', maxlength: '120', value: a.video ? texteBrut(a.video.titre) : '' });
+    [videoUrl, videoTitre].forEach(function (c) { c.addEventListener('input', function () { surModif(); }); });
     var corps = editeur({ libelle: 'Corps de l’article', placeholder: 'Écris ton article ici…', surModif: surModif });
     corps.charger(a.corps);
     var sourcesHtml = (a.sources || '').replace(/^\s*<p><strong>Sources :<\/strong><\/p>\n?/, '');
@@ -1023,7 +1050,11 @@
       var slug = a.slug || slugifier(t);
       var n = JSON.parse(origine);
       delete n.slug;
-      if (verifier) delete n.fiche_relecture;   /* notes du robot : utiles au relecteur, jamais publiées */
+      var vid = idVideo(videoUrl.value);
+      if (videoUrl.value.trim() && !vid) erreurs.push('Le lien de la vidéo YouTube n’est pas reconnu.');
+      if (vid && !videoTitre.value.trim()) erreurs.push('Indique le titre de la vidéo.');
+      if (verifier && erreurs.length) throw erreurs;
+      if (vid) n.video = { id: vid, titre: escTexte(videoTitre.value.trim()) }; else delete n.video;
       n.titre = texteBrut(a.titre).trim() === t ? a.titre : escTexte(t);
       n.rubrique = rubrique.value;
       n.auteurs = [auteur1.value].concat(auteur2.value ? [auteur2.value] : []);
@@ -1082,7 +1113,7 @@
         try { localStorage.removeItem(cleLocale); } catch (e) { /* ignore */ }
         window.onbeforeunload = null;
         toast(versRelecture ? 'Article envoyé en relecture ✔' : 'Brouillon enregistré ✔');
-        location.hash = versRelecture ? '#/' : '#/editer/' + encodeURIComponent(branche);
+        location.hash = versRelecture ? (ctx.pr && estChef() ? '#/relire/' + ctx.pr.number : '#/') : '#/editer/' + encodeURIComponent(branche);
         if (!versRelecture) route();
       }).catch(function (e) { toast(e.message, true); }));
     }
@@ -1095,7 +1126,7 @@
         d.slug = r.slug;
         if (imageNouvelle) d.image = d.image || 'apercu.jpg';
         var page = rendreArticle(d, g, imageNouvelle ? imageNouvelle.url : null);
-        var cadre = h('iframe', { class: 'r-apercu', sandbox: 'allow-same-origin', title: 'Aperçu de l’article' });
+        var cadre = h('iframe', { class: 'r-apercu', sandbox: BAC, title: 'Aperçu de l’article' });
         cadre.srcdoc = page;
         var fermer = h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () { boite.remove(); formulaireEl.hidden = false; } }, '← Revenir à l’édition');
         var boite = h('div', null, h('div', { class: 'r-actions u-mb16' }, fermer, h('span', { class: 'r-aide', text: 'Aperçu : l’article tel qu’il apparaîtra sur le site.' })), cadre);
@@ -1115,7 +1146,7 @@
       ctx.existant ? h('p', { class: 'r-sous-titre', text: 'Tes modifications seront relues avant d’être mises en ligne.' }) : h('p', { class: 'r-sous-titre', text: 'Ton article sera relu par un rédacteur en chef avant publication.' }),
       a.fiche_relecture ? h('details', { class: 'r-carte r-fiche', open: true },
         h('summary', { class: 'r-section-titre u-mt0', text: 'Fiche de relecture du robot' }),
-        h('p', { class: 'r-aide u-mb12', text: 'Vérifie ces points et ajoute une image. Cette fiche disparaît à l’envoi en relecture.' }),
+        h('p', { class: 'r-aide u-mb12', text: 'Vérifie ces points et ajoute une image. Cette fiche ne sera jamais publiée.' }),
         h('div', { class: 'r-fiche__texte', text: a.fiche_relecture })) : null,
       h('div', { class: 'r-carte' },
         h('div', { class: 'r-champ r-champ--titre' }, h('span', { text: 'Titre de l’article' }), titre),
@@ -1136,6 +1167,10 @@
             infoImg,
             champ('Description de l’image (obligatoire)', alt, 'Ce que montre l’image, pour les personnes malvoyantes et pour Google.'),
             a.figure_auto ? champ('Crédit (obligatoire)', legende, 'Ex. : © AFP, © Wikimedia Commons, © IMAGE GÉNÉRÉE PAR IA.') : null))),
+      h('div', { class: 'r-carte' },
+        h('h2', { class: 'r-section-titre u-mt0', text: 'Vidéo d’Agora (facultatif)' }),
+        h('p', { class: 'r-aide u-mb12', text: 'Une vidéo de la chaîne YouTube d’Agora sur le même sujet. Elle s’affiche dans l’article, après la première partie.' }),
+        h('div', { class: 'r-grille' }, champ('Lien YouTube', videoUrl), champ('Titre de la vidéo', videoTitre))),
       h('div', { class: 'r-carte' },
         h('h2', { class: 'r-section-titre u-mt0', text: 'Article' }),
         h('p', { class: 'r-aide u-mb12', text: '« Titre » pour une grande partie, « Partie » pour une sous-partie, « Corps » pour le texte. L’image se place automatiquement après le premier paragraphe.' }),
@@ -1162,7 +1197,7 @@
           var a = p.article || {};
           var st = p.type === 'equipe' ? { cle: 'relecture', texte: 'Équipe' } : statutProposition(p);
           return ligne(urlImage(a.image), p.type === 'equipe' ? p.pr.title : texteBrut(a.titre),
-            (p.type === 'equipe' ? '' : nomsAuteurs(a.auteurs) + ' · ') + 'envoyé le ' + dateFr(p.pr.created_at),
+            (p.type === 'equipe' ? '' : (a.fiche_relecture ? 'Proposé par le robot' : nomsAuteurs(a.auteurs)) + ' · ') + 'envoyé le ' + dateFr(p.pr.created_at) + (p.type === 'article' && !a.image ? ' · photo à ajouter' : ''),
             st, h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire'));
         })) : h('p', { class: 'r-vide', text: 'Rien à relire pour le moment. 🎉' }));
     }).catch(erreurVue);
@@ -1174,7 +1209,7 @@
     var etape;
     if (p.type === 'article') {
       var a = JSON.parse(JSON.stringify(p.article));
-      var slug = a.slug; delete a.slug;
+      var slug = a.slug; delete a.slug; delete a.fiche_relecture;   /* notes du robot : jamais publiées */
       var dejaEnLigne = (cache.articles || []).some(function (x) { return x.slug === slug; });
       var t = maintenant();
       if (!dejaEnLigne) { a.publication = t; a.modification = t; }
@@ -1237,7 +1272,7 @@
 
       var contenu;
       if (p.type === 'article') {
-        var cadre = h('iframe', { class: 'r-apercu', sandbox: 'allow-same-origin', title: 'Aperçu de l’article' });
+        var cadre = h('iframe', { class: 'r-apercu', sandbox: BAC, title: 'Aperçu de l’article' });
         var a = JSON.parse(JSON.stringify(p.article));
         /* l'image d'une proposition n'est pas encore sur le site : on la lit sur la branche */
         var img = Promise.resolve(null);
@@ -1247,7 +1282,9 @@
           }).catch(function () { return null; });
         }
         img.then(function (u) { cadre.srcdoc = rendreArticle(a, r[2], u); });
-        contenu = cadre;
+        contenu = h('div', null,
+          a.fiche_relecture ? h('details', { class: 'r-carte r-fiche', open: true }, h('summary', { class: 'r-section-titre u-mt0', text: 'Fiche de relecture du robot' }), h('div', { class: 'r-fiche__texte u-mt10', text: a.fiche_relecture })) : null,
+          cadre);
       } else {
         contenu = h('div', { class: 'r-carte' }, h('p', { text: 'Cette demande ne concerne pas un article.' }));
       }
@@ -1259,7 +1296,8 @@
         contenu,
         h('div', { class: 'r-carte u-mt24' },
           champ('Remarque pour le rédacteur (si corrections)', remarque),
-          h('div', { class: 'r-actions u-mt16' }, bPublier, bCorriger, bRefuser,
+          p.type === 'article' && !p.article.image ? h('div', { class: 'r-alerte u-mt16' }, 'Il manque une photo : ajoute-la pour pouvoir publier.') : null,
+          h('div', { class: 'r-actions u-mt16' }, p.type === 'article' && !p.article.image ? h('a', { class: 'r-btn r-btn--vert', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Ajouter la photo') : bPublier, bCorriger, bRefuser,
             p.type === 'article' ? h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Corriger moi-même') : null, etat)));
     }).catch(erreurVue);
   }

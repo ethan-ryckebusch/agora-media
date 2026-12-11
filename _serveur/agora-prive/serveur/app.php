@@ -362,6 +362,7 @@ function controlerFichier(array $c, array $f, array $equipe): array {
         $d = is_string($t) && strlen($t) < 500_000 ? json_decode($t, true) : null;
         if (!is_array($d) || !is_array($d['auteurs'] ?? null) || !is_string($d['titre'] ?? null) || !is_string($d['corps'] ?? null)) throw new Refus('Article invalide.');
         foreach ($d['auteurs'] as $a) if (!is_string($a) || ($a !== '' && !isset($equipe[$a]))) throw new Refus('Rédacteur inconnu.');
+        if (isset($d['video']) && !(is_array($d['video']) && preg_match('~^[A-Za-z0-9_-]{11}$~D', (string) ($d['video']['id'] ?? '')) && is_string($d['video']['titre'] ?? null))) throw new Refus('Vidéo invalide.');
         $img = $d['image'] ?? '';
         if ($img !== '' && $img !== null && !(is_string($img) && preg_match(IMAGE, $img))) throw new Refus('Image invalide.');
         if (!estChef($c)) {
@@ -440,6 +441,12 @@ function publier(array $c): array {
         journal($c, 'publication bloquée', "$b : plusieurs articles");
         throw new Refus('Publication bloquée : cette proposition contient plusieurs articles, dont certains ne sont pas affichés. Refuse-la et demande un article à la fois.', 403);
     }
+    foreach ($fichiers as $f) {
+        if (!preg_match(ARTICLE, nfc($f['filename'])) || $f['status'] === 'removed') continue;
+        $a = json_decode((string) gh('GET', repo('/contents/' . segments($f['filename']) . "?ref=$sha"), null, 'robot', true), true);
+        if (empty($a['image'])) throw new Refus('Ajoute une photo avant de publier.', 409);
+        if (isset($a['fiche_relecture'])) throw new Refus('La fiche de relecture doit être retirée avant de publier.', 409);
+    }
     $v = null;
     foreach (gh('GET', repo("/commits/$sha/check-runs"))['check_runs'] ?? [] as $x) if ($x['name'] === 'Vérifier et générer') { $v = $x; break; }
     if (!$v || $v['status'] !== 'completed') return ['etat' => 'verification'];
@@ -455,7 +462,7 @@ function publier(array $c): array {
 }
 
 /* ------------------------------------------------------------ robot rédacteur
- * Sa clé ne permet qu'une chose : déposer un brouillon de guide, jamais le proposer ni le publier. */
+ * Sa clé ne permet qu'une chose : proposer un nouveau guide à relire, jamais le publier ni toucher à un article. */
 function reglages(): void { sql('CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)'); }
 function deposerGuide(): array {
     global $entree;
@@ -480,20 +487,28 @@ function deposerGuide(): array {
     foreach ($tags as $t) if (!is_string($t) || mb_strlen($t) > 60) throw new Refus('Mots-clés invalides.');
     $chemin = "_contenu/articles/$slug.json";
     if (lireFichierMain($chemin) !== null) throw new Refus('Un article porte déjà ce nom.', 409);
+    $video = $entree['video'] ?? null;
+    if ($video !== null) {
+        if (!is_array($video) || !preg_match('~^[A-Za-z0-9_-]{11}$~D', (string) ($video['id'] ?? '')) || !is_string($video['titre'] ?? null) || mb_strlen($video['titre']) > 150) throw new Refus('Vidéo invalide.');
+        $a['video'] = ['id' => $video['id'], 'titre' => htmlspecialchars($video['titre'], ENT_NOQUOTES, 'UTF-8')];
+    }
     limiter('robot-depot', 'guide', 3, 86400);
     $date = gmdate('Y-m-d\TH:i:s\Z');
     // signé « La rédaction d'Agora » ; sans image : un humain doit l'ajouter, donc relire, avant l'envoi en relecture
     $equipe = json_decode((string) lireFichierMain(EQUIPE), true) ?: [];
     $article = $a + ['extrait_liste' => $a['chapo'], 'rubrique' => $rubrique, 'tags' => array_values($tags), 'auteurs' => isset($equipe['la-redaction']) ? ['la-redaction'] : [], 'a_la_une' => false, 'image' => '',
         'image_legende' => '© ', 'figure_auto' => true, 'accueil' => true, 'publie' => true, 'publication' => $date, 'modification' => $date, 'soumis_par' => 'robot'];
-    $entree = ['branche' => 'redaction/robot-' . alea(6), 'message' => 'Guide proposé par le robot : ' . $a['titre'],
+    $branche = 'redaction/robot-' . alea(6);
+    $titre = html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8');
+    $entree = ['branche' => $branche, 'message' => 'Guide proposé par le robot : ' . $a['titre'],
         'fichiers' => [['chemin' => $chemin, 'contenu' => json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n"]]];
     enregistrer(['id' => 'robot', 'nom' => 'Robot rédacteur', 'role' => 'redacteur', 'auteur' => null]);
+    gh('POST', repo('/pulls'), ['title' => "Article : $titre", 'head' => $branche, 'base' => 'main', 'body' => 'Guide proposé par le robot rédacteur, à relire.']);
     foreach (sql("SELECT email FROM comptes WHERE role IN ('chef', 'admin') AND mdp IS NOT NULL")->fetchAll() as $x) {
         try {
             envoyerMail($x['email'], 'Un guide à relire : ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8'), ['titre' => 'Un nouveau guide à relire',
                 'texte' => ['Bonjour,', 'Le robot rédacteur propose un guide : « ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8') . ' ».', 'Relis-le, vérifie les faits, puis ajoute une image.'],
-                'bouton' => ['Voir le brouillon', 'https://agora-media.fr/redaction/'], 'note' => ['Rien n’est publié sans ta validation.']]);
+                'bouton' => ['Relire le guide', 'https://agora-media.fr/redaction/#/relecture'], 'note' => ['Rien n’est publié sans ta validation.']]);
         } catch (Throwable) { /* le brouillon est enregistré, l'e-mail n'est qu'une information */ }
     }
     return ['ok' => true];
