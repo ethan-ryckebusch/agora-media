@@ -76,6 +76,7 @@ var agoraYoutube = (function () {
   document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
     function lire() {
       var cadre = document.createElement('iframe');
+      cadre.referrerPolicy = 'strict-origin-when-cross-origin';   /* sans l'adresse du site, YouTube refuse (erreur 153) */
       cadre.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(bouton.getAttribute('data-videoid')) + '?autoplay=1&rel=0';
       cadre.title = bouton.getAttribute('aria-label');
       cadre.allow = 'autoplay; encrypted-media';
@@ -165,7 +166,7 @@ var agoraYoutube = (function () {
         player.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' +
           thumb.getAttribute('data-videoid') +
           '?autoplay=1&controls=1&modestbranding=1&rel=0" ' +
-          'allow="autoplay; encrypted-media" allowfullscreen></iframe>';
+          'referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media" allowfullscreen></iframe>';
         thumb.appendChild(player);
         isAutoScrolling = false;
 
