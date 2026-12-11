@@ -103,36 +103,20 @@ var agoraYoutube = (function () {
 /* ------------------------- Carrousel des dernières vidéos de la chaîne YouTube
    La liste et les vignettes sont servies par le site lui-même (récupérées par
    _outils/videos.py à la publication) : le navigateur du visiteur ne contacte
-   YouTube qu'après son accord, au moment de lire une vidéo (RGPD).          */
+   YouTube qu'après son accord, au moment de lire une vidéo (RGPD).
+   Défilement automatique en boucle, qui s'efface devant le visiteur : il s'arrête
+   au survol, au toucher ou au clavier, reprend après un court délai, et ne tourne
+   pas quand le carrousel est hors de l'écran ou que l'appareil demande moins
+   d'animations. La vidéo se lit en grand, dans une fenêtre qui se ferme.      */
 (function () {
   var track = document.getElementById('shorts-track');
   var viewport = document.getElementById('shorts-viewport');
   if (!track || !viewport) return;
 
-  var videos = [];
-  var autoScrollSpeed = 1.5;
-  var isAutoScrolling = true;
-  var isDragging = false;
-  var dragStartX = 0;
-  var scrollStartX = 0;
-
-  fetch('assets/videos/videos.json')
-    .then(function (res) {
-      if (!res.ok) throw new Error('liste de vidéos indisponible');
-      return res.json();
-    })
-    .then(function (data) {
-      videos = (data || []).slice(0, 15);
-      if (!videos.length) throw new Error('flux vide');
-      // Trois copies pour que le défilement paraisse infini.
-      track.innerHTML = thumbnails() + thumbnails() + thumbnails();
-      setupInteractions();
-      startAutoScroll();
-    })
-    .catch(function (err) {
-      console.error(err);
-      track.innerHTML = '<p class="shorts__status">Impossible de charger les vidéos.</p>';
-    });
+  var VITESSE = 80;          // pixels par seconde (comme l’ancien carrousel)
+  var REPRISE = 2500;        // délai avant de reprendre, en millisecondes
+  var calme = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var visible = true, pauseJusqua = 0, survol = false, lecteurOuvert = false, position = 0;
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
@@ -140,73 +124,123 @@ var agoraYoutube = (function () {
     });
   }
 
-  function thumbnails() {
-    return videos.map(function (item) {
-      var id = esc(item.id);
-      return '<div class="shorts__item" data-videoid="' + id + '" title="' + esc(item.titre) + '">' +
-        '<img src="assets/videos/' + id + '.jpg" alt="' + esc(item.titre) + '" />' +
-        '<div class="shorts__play"></div></div>';
-    }).join('');
+  fetch('assets/videos/videos.json')
+    .then(function (res) {
+      if (!res.ok) throw new Error('liste de vidéos indisponible');
+      return res.json();
+    })
+    .then(function (data) {
+      var videos = (data || []).slice(0, 15);
+      if (!videos.length) throw new Error('flux vide');
+      // Trois copies pour que la boucle paraisse sans fin ; seules les vignettes de la
+      // première copie sont lues par les lecteurs d'écran et accessibles au clavier.
+      var html = '';
+      for (var copie = 0; copie < 3; copie++) {
+        html += videos.map(function (v) {
+          var id = esc(v.id), titre = esc(v.titre);
+          return '<button type="button" class="shorts__item" data-videoid="' + id + '" data-titre="' + titre + '"' +
+            (copie ? ' tabindex="-1" aria-hidden="true"' : ' aria-label="Lire la vidéo : ' + titre + '"') + '>' +
+            '<img src="assets/videos/' + id + '.jpg" alt="" loading="lazy" decoding="async" width="140" height="250">' +
+            '<span class="shorts__play"></span></button>';
+        }).join('');
+      }
+      track.innerHTML = html;
+      track.setAttribute('role', 'list');
+      viewport.setAttribute('aria-label', 'Dernières vidéos d’Agora');
+      installer();
+    })
+    .catch(function (err) {
+      console.error(err);
+      track.innerHTML = '<p class="shorts__status">Impossible de charger les vidéos.</p>';
+    });
+
+  function pause() { pauseJusqua = Date.now() + REPRISE; }
+
+  function installer() {
+    var tiers = function () { return track.scrollWidth / 3; };
+    viewport.scrollLeft = position = tiers();   // départ sur la copie du milieu : on peut aussi remonter
+
+    // Le visiteur prend la main : survol, toucher, molette, clavier
+    viewport.addEventListener('pointerenter', function (e) { if (e.pointerType === 'mouse') survol = true; });
+    viewport.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse') { survol = false; pause(); } });
+    ['touchstart', 'touchmove', 'wheel', 'focusin', 'keydown'].forEach(function (ev) {
+      viewport.addEventListener(ev, pause, { passive: true });
+    });
+
+    // Glisser à la souris (au doigt, le défilement natif du navigateur suffit)
+    var glisse = null, aGlisse = false;
+    viewport.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      glisse = { x: e.clientX, depart: viewport.scrollLeft }; aGlisse = false;
+    });
+    window.addEventListener('pointermove', function (e) {
+      if (!glisse) return;
+      var d = e.clientX - glisse.x;
+      if (Math.abs(d) > 5) { aGlisse = true; viewport.classList.add('is-glisse'); }
+      if (aGlisse) { viewport.scrollLeft = glisse.depart - d; pause(); }
+    });
+    window.addEventListener('pointerup', function () { glisse = null; viewport.classList.remove('is-glisse'); });
+
+    // Boucle sans fin, que le défilement soit automatique ou fait par le visiteur
+    viewport.addEventListener('scroll', function () {
+      var t = tiers();
+      if (viewport.scrollLeft < t * 0.5) viewport.scrollLeft += t;
+      else if (viewport.scrollLeft > t * 1.5) viewport.scrollLeft -= t;
+    }, { passive: true });
+
+    // Lecture d'une vidéo (un clic qui terminait un glissement n'ouvre rien)
+    track.addEventListener('click', function (e) {
+      var b = e.target.closest('.shorts__item');
+      if (!b || aGlisse) { aGlisse = false; return; }
+      var ouvrir = function () { ouvrirLecteur(b.getAttribute('data-videoid'), b.getAttribute('data-titre'), b); };
+      if (agoraYoutube.accepte()) ouvrir(); else { lecteurOuvert = true; agoraYoutube.demander(function () { lecteurOuvert = false; ouvrir(); }, function () { lecteurOuvert = false; pause(); }); }
+    });
+
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(function (e) { visible = e[0].isIntersecting; }).observe(viewport);
+    }
+
+    var avant = null;
+    (function etape(maintenant) {
+      if (avant !== null && !calme && visible && !survol && !glisse && !lecteurOuvert
+          && !document.hidden && Date.now() > pauseJusqua) {
+        // position suivie à part : certains navigateurs arrondissent scrollLeft au pixel
+        if (Math.abs(viewport.scrollLeft - position) > 2) position = viewport.scrollLeft;
+        position += VITESSE * Math.min(maintenant - avant, 100) / 1000;
+        viewport.scrollLeft = position;
+        if (Math.abs(viewport.scrollLeft - position) > 2) position = viewport.scrollLeft;
+      } else {
+        position = viewport.scrollLeft;
+      }
+      avant = maintenant;
+      requestAnimationFrame(etape);
+    })(performance.now());
   }
 
-  var enAttente = false;   // question affichée : on fige le défilement
-
-  function setupInteractions() {
-    track.querySelectorAll('.shorts__item').forEach(function (thumb) {
-      var player = null;
-
-      thumb.addEventListener('mouseenter', function () { isAutoScrolling = false; });
-      thumb.addEventListener('mouseleave', function () { if (!player) isAutoScrolling = true; });
-
-      thumb.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (player) return;
-        if (agoraYoutube.accepte()) { lire(); return; }
-        enAttente = true;
-        agoraYoutube.demander(function () { enAttente = false; lire(); }, function () { enAttente = false; isAutoScrolling = true; });
-      });
-
-      function lire() {
-        document.querySelectorAll('.shorts__player').forEach(function (p) { p.remove(); });
-
-        player = document.createElement('div');
-        player.className = 'shorts__player';
-        player.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' +
-          thumb.getAttribute('data-videoid') +
-          '?autoplay=1&controls=1&modestbranding=1&rel=0" ' +
-          'referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media" allowfullscreen></iframe>';
-        thumb.appendChild(player);
-        isAutoScrolling = false;
-
-        thumb.addEventListener('mouseleave', function () {
-          if (player) { player.remove(); player = null; isAutoScrolling = true; }
-        }, { once: true });
-      }
-    });
-
-    viewport.addEventListener('mousedown', function (e) {
-      isDragging = true;
-      dragStartX = e.pageX;
-      scrollStartX = viewport.scrollLeft;
-    });
-    window.addEventListener('mouseup', function () { isDragging = false; });
-    window.addEventListener('mousemove', function (e) {
-      if (!isDragging) return;
-      e.preventDefault();
-      viewport.scrollLeft = scrollStartX - (e.pageX - dragStartX);
-    });
-  }
-
-  function startAutoScroll() {
-    (function step() {
-      if (isAutoScrolling && !isDragging && !enAttente) {
-        viewport.scrollLeft += autoScrollSpeed;
-        // Retour au premier tiers pour boucler sans saut visible.
-        if (viewport.scrollLeft >= track.scrollWidth / 3 * 2) {
-          viewport.scrollLeft -= track.scrollWidth / 3;
-        }
-      }
-      requestAnimationFrame(step);
-    })();
+  /* Lecteur en grand, au format vertical des Shorts */
+  function ouvrirLecteur(id, titre, origine) {
+    lecteurOuvert = true;
+    var fond = document.createElement('div');
+    fond.className = 'shorts-lecteur';
+    fond.setAttribute('role', 'dialog');
+    fond.setAttribute('aria-modal', 'true');
+    fond.setAttribute('aria-label', titre);
+    fond.innerHTML = '<div class="shorts-lecteur__cadre">' +
+      '<button type="button" class="shorts-lecteur__fermer" aria-label="Fermer la vidéo">×</button>' +
+      '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&rel=0&playsinline=1" ' +
+      'title="' + esc(titre) + '" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe></div>';
+    function fermer() {
+      fond.remove();
+      document.removeEventListener('keydown', touche);
+      document.documentElement.classList.remove('shorts-lecteur-ouvert');
+      lecteurOuvert = false; pause();
+      if (origine && origine.focus) origine.focus({ preventScroll: true });
+    }
+    function touche(e) { if (e.key === 'Escape') fermer(); }
+    fond.addEventListener('click', function (e) { if (e.target === fond || e.target.closest('.shorts-lecteur__fermer')) fermer(); });
+    document.addEventListener('keydown', touche);
+    document.body.appendChild(fond);
+    document.documentElement.classList.add('shorts-lecteur-ouvert');
+    fond.querySelector('.shorts-lecteur__fermer').focus();
   }
 })();

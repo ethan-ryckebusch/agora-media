@@ -390,36 +390,46 @@ p { margin: 0; }
   margin-top: 40px;
   width: 100%;
   overflow-x: auto;
-  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
   cursor: grab;
   user-select: none;
+  -webkit-user-select: none;
   scrollbar-width: none;
   -ms-overflow-style: none;
+  padding: 8px 0 12px;   /* place pour l'agrandissement au survol */
 }
 .shorts::-webkit-scrollbar { display: none; }
-.shorts:active { cursor: grabbing; }
+.shorts.is-glisse { cursor: grabbing; }
+.shorts.is-glisse .shorts__item { pointer-events: none; }
 
-.shorts__track { display: inline-block; white-space: nowrap; }
+.shorts__track { display: inline-flex; gap: 12px; padding: 0 6px; }
 
 .shorts__item {
   position: relative;
-  display: inline-block;
+  flex: 0 0 auto;
+  display: block;
   width: 140px;
   height: 250px;
-  margin-right: 12px;
+  padding: 0;
+  border: 0;
   border-radius: 16px;
   overflow: hidden;
   background: #000;
   cursor: pointer;
-  vertical-align: top;
   box-shadow: 0 4px 6px rgba(0, 0, 0, .1), 0 1px 3px rgba(0, 0, 0, .08);
   transition: transform .3s ease, box-shadow .3s ease;
+  -webkit-tap-highlight-color: transparent;
 }
-.shorts__item:hover {
-  transform: scale(1.05);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, .15), 0 4px 6px rgba(0, 0, 0, .1);
+@media (hover: hover) {
+  .shorts__item:hover {
+    transform: scale(1.05);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .15), 0 4px 6px rgba(0, 0, 0, .1);
+  }
 }
-.shorts__item img { width: 100%; height: 100%; object-fit: cover; }
+.shorts__item:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.shorts__item img { display: block; width: 100%; height: 100%; object-fit: cover; -webkit-user-drag: none; }
 
 .shorts__play {
   position: absolute;
@@ -440,13 +450,43 @@ p { margin: 0; }
   border-color: transparent transparent transparent #fff;
 }
 
-.shorts__player {
-  position: absolute;
+/* Lecteur en grand */
+.shorts-lecteur-ouvert { overflow: hidden; }
+.shorts-lecteur {
+  position: fixed;
   inset: 0;
-  background: #000;
-  z-index: 10;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, .85);
 }
-.shorts__player iframe { width: 100%; height: 100%; border: 0; }
+.shorts-lecteur__cadre {
+  position: relative;
+  width: min(92vw, calc((100vh - 130px) * 9 / 16));
+  width: min(92vw, calc((100dvh - 130px) * 9 / 16));
+  margin-top: 48px;   /* la croix se place au-dessus, sans cacher les boutons de YouTube */
+  aspect-ratio: 9 / 16;
+}
+.shorts-lecteur__cadre iframe { width: 100%; height: 100%; border: 0; border-radius: 16px; background: #000; }
+.shorts-lecteur__fermer {
+  position: absolute;
+  top: -52px;
+  right: 0;
+  z-index: 1;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ink);
+  font: 400 28px/1 var(--font-body);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .3);
+}
+.shorts-lecteur__fermer:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
 
 .shorts__status {
   padding: 20px 0;

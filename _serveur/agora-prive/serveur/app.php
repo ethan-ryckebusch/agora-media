@@ -219,6 +219,7 @@ function controlerMdp(string $m, string $email, string $nom): void {
 }
 function creerDefi(string $type, array $c, string $email): string {
     limiter('envoi', $c['id'], 6, 3600);
+    limiter('envoi-jour', $c['id'], 12, 86400);
     $id = alea(16);
     $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
     sql('DELETE FROM defis WHERE compte = ? AND type = ?', [$c['id'], $type]);
@@ -237,6 +238,8 @@ function verifierDefi(array $types): array {
     // l'essai est compté AVANT la vérification : impossible d'en faire plus en envoyant tout en même temps
     if (sql('UPDATE defis SET essais = essais + 1 WHERE id = ? AND essais < ? AND expire > ?', [$id, CODE_ESSAIS, time()])->rowCount() !== 1) throw $faux;
     $d = sql('SELECT * FROM defis WHERE id = ?', [$id])->fetch();
+    // au plus 15 essais de code par compte et par jour, quel que soit le nombre de codes demandés
+    if ($d) limiter('essais-jour', $d['compte'], 15, 86400);
     if (!$d || !in_array($d['type'], $types, true) || !hash_equals($d['code'], empreinte($id . '|' . $code))) throw $faux;
     if (sql('DELETE FROM defis WHERE id = ?', [$id])->rowCount() !== 1) throw $faux;
     return $d;
@@ -559,8 +562,10 @@ $actions = [
         $email = mb_strtolower(trim(champ('email', 200)));
         $mdp = champ('mdp', 400);
         limiter('connexion-ip', ip(), 30, 900);
-        limiter('connexion-compte', $email, 10, 900);
         $c = sql('SELECT * FROM comptes WHERE email = ?', [$email])->fetch() ?: null;
+        // la limite par compte ne s'applique pas sur un appareil déjà reconnu : un inconnu qui
+        // multiplie les essais ne peut pas empêcher le vrai titulaire de se connecter
+        if (!$c || !appareilConnu($c)) limiter('connexion-compte', $email, 10, 900);
         if (!verifierMdp($c['mdp'] ?? null, $mdp)) throw new Refus('Adresse e-mail ou mot de passe incorrect.', 403);
         if (appareilConnu($c)) return ouvrirSession($c, false);
         return ['defi' => creerDefi('connexion', $c, $c['email']), 'vers' => masquer($c['email'])];
@@ -590,7 +595,8 @@ $actions = [
         $c = sql('SELECT * FROM comptes WHERE id = ?', [$d['compte']])->fetch();
         journal($c, 'mot de passe choisi');
         prevenir($c['email'], 'Ton mot de passe Agora a été changé', 'Ton mot de passe de l’espace rédaction vient d’être changé.', 'Mot de passe changé');
-        return ouvrirSession($c, true);
+        global $entree;
+        return ouvrirSession($c, ($entree['retenir'] ?? false) === true);
     },
     'moi' => function () { $c = compteConnecte(); return ['compte' => $c ? fiche($c) : null]; },
     'deconnexion' => function () {

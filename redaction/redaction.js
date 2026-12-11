@@ -679,15 +679,17 @@
       var courriel = h('input', { type: 'text', name: 'username', autocomplete: 'username', value: email, hidden: true });
       var m1 = h('input', { type: 'password', name: 'new-password', autocomplete: 'new-password', required: true });
       var m2 = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+      var retenir = h('input', { type: 'checkbox' });
       ecranConnexion('Choisir mon mot de passe', 'Si un accès existe pour cette adresse, un code vient de t’être envoyé. Il est valable 10 minutes.', [
         formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Enregistrer et me connecter'), function () {
           if (m1.value !== m2.value) return Promise.reject(new Error('Les deux mots de passe ne sont pas identiques.'));
-          return api('nouveau-mdp', { defi: defi, code: code.value, mdp: m1.value }).then(function (r) {
+          return api('nouveau-mdp', { defi: defi, code: code.value, mdp: m1.value, retenir: retenir.checked }).then(function (r) {
             history.replaceState(null, '', '#/');
             hashPrecedent = location.hash;
             return entrer(r);
           });
-        }, courriel, champ('Code reçu par e-mail', code, 'Rien reçu ? Regarde dans les courriers indésirables.'), champ('Nouveau mot de passe', m1, AIDE_MDP), champ('Confirme-le', m2), caseAfficher(m1, m2)), retour]);
+        }, courriel, champ('Code reçu par e-mail', code, 'Rien reçu ? Regarde dans les courriers indésirables.'), champ('Nouveau mot de passe', m1, AIDE_MDP), champ('Confirme-le', m2), caseAfficher(m1, m2),
+          h('label', { class: 'r-case r-case--petite' }, retenir, 'Ne plus demander de code sur cet appareil pendant 30 jours')), retour]);
       code.focus();
     }
   }
