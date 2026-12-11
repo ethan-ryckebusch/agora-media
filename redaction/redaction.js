@@ -190,7 +190,10 @@
           });
         }).catch(function () { return null; });
       }));
-    }).then(function (l) { return l.filter(Boolean); });
+    }).then(function (l) {
+      /* les guides du robot sont réservés aux administrateurs (le serveur l'impose aussi) */
+      return l.filter(function (p) { return p && (estAdmin() || !/^redaction\/robot-[0-9a-f]{12}$/.test(p.branche)); });
+    });
   }
 
   function statutProposition(p) {
@@ -1339,7 +1342,7 @@
     });
     return h('div', { class: 'r-carte u-mt32' },
       h('h2', { class: 'r-section-titre u-mt0', text: 'Robot rédacteur' }),
-      h('p', { class: 'r-aide u-mb12', text: (actif ? 'Actif. ' : 'Inactif. ') + 'Il propose des guides en brouillon. Un rédacteur en chef les relit, les complète et décide de les publier.' }),
+      h('p', { class: 'r-aide u-mb12', text: (actif ? 'Actif. ' : 'Inactif. ') + 'Il propose des guides dans « À relire ». Seuls les administrateurs les voient, les complètent et décident de les publier.' }),
       h('div', { class: 'r-actions' }, bCle, actif ? bCouper : null), zone);
   }
 

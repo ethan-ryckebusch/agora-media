@@ -316,6 +316,7 @@ function pointeBranche(string $b): ?string {
 }
 
 const BRANCHE = '~^redaction/[a-z0-9-]{1,160}$~D';
+const BRANCHE_ROBOT = '~^redaction/robot-[0-9a-f]{12}$~D';
 const ARTICLE = '~^_contenu/articles/([\p{L}\p{N}-]{1,140})\.json$~uD';
 const IMAGE = '~^assets/img/articles/[a-zA-Z0-9._-]{1,120}\.(jpe?g|png|webp|avif)$~D';
 const IMAGE_ENVOI = '~^assets/img/articles/[a-z0-9-]{1,100}\.jpg$~D';
@@ -327,8 +328,13 @@ function branche(): string {
     if (!preg_match(BRANCHE, $b)) throw new Refus('Brouillon invalide.');
     return $b;
 }
+/* Les guides du robot sont réservés aux administrateurs jusqu'à leur publication. */
+function reserveAdmin(array $c, string $b): void {
+    if (preg_match(BRANCHE_ROBOT, $b) && $c['role'] !== 'admin' && $c['id'] !== 'robot') throw new Refus('Les guides du robot sont réservés aux administrateurs.', 403);
+}
 /* Un rédacteur ne touche qu'à ses propres brouillons. */
 function droitBranche(array $c, string $b): void {
+    reserveAdmin($c, $b);
     if (estChef($c)) return;
     if (sql('SELECT compte FROM branches WHERE nom = ?', [$b])->fetchColumn() === $c['id']) return;
     if ($c['auteur']) {   // co-rédacteur de l'article de ce brouillon
@@ -390,6 +396,7 @@ function enregistrer(array $c): array {
     global $entree;
     $fichiers = $entree['fichiers'] ?? null;
     if (!is_array($fichiers) || !$fichiers || count($fichiers) > 6) throw new Refus('Requête invalide.');
+    reserveAdmin($c, $b);
     $tete = pointeBranche($b);
     if ($tete !== null) droitBranche($c, $b);
     $equipe = json_decode((string) lireFichierMain(EQUIPE), true) ?: [];
@@ -423,6 +430,7 @@ function publier(array $c): array {
     $n = numero();
     $p = proposition($n);
     $b = $p['head']['ref'];
+    reserveAdmin($c, $b);
     $sha = pointeBranche($b) ?? throw new Refus('Ce brouillon n’existe plus.', 409);
     $attendu = champ('sha', 64);
     if ($attendu !== '' && !hash_equals($sha, $attendu)) throw new Refus('L’article a été modifié entre-temps. Relis-le avant de publier.', 409);
@@ -504,7 +512,7 @@ function deposerGuide(): array {
         'fichiers' => [['chemin' => $chemin, 'contenu' => json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n"]]];
     enregistrer(['id' => 'robot', 'nom' => 'Robot rédacteur', 'role' => 'redacteur', 'auteur' => null]);
     gh('POST', repo('/pulls'), ['title' => "Article : $titre", 'head' => $branche, 'base' => 'main', 'body' => 'Guide proposé par le robot rédacteur, à relire.']);
-    foreach (sql("SELECT email FROM comptes WHERE role IN ('chef', 'admin') AND mdp IS NOT NULL")->fetchAll() as $x) {
+    foreach (sql("SELECT email FROM comptes WHERE role = 'admin' AND mdp IS NOT NULL")->fetchAll() as $x) {
         try {
             envoyerMail($x['email'], 'Un guide à relire : ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8'), ['titre' => 'Un nouveau guide à relire',
                 'texte' => ['Bonjour,', 'Le robot rédacteur propose un guide : « ' . html_entity_decode($a['titre'], ENT_NOQUOTES, 'UTF-8') . ' ».', 'Relis-le, vérifie les faits, puis ajoute une image.'],
@@ -700,7 +708,7 @@ $actions = [
     'corrections' => function () {
         $c = exiger('chef');
         $n = numero();
-        proposition($n);
+        reserveAdmin($c, proposition($n)['head']['ref']);
         $r = trim(champ('remarque', 4000)) ?: throw new Refus('Écris la remarque pour le rédacteur.');
         gh('POST', repo("/pulls/$n/reviews"), ['event' => 'REQUEST_CHANGES', 'body' => $r], 'validation');
         journal($c, 'corrections demandées', "#$n");
