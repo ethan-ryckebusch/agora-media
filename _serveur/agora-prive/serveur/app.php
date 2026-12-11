@@ -51,6 +51,26 @@ $origine = $_SERVER['HTTP_ORIGIN'] ?? '';
 if (!hash_equals($config['origine'], $origine)) repondre(['erreur' => 'Accès refusé.'], 403);
 header('Access-Control-Allow-Origin: ' . $config['origine']);
 header('Access-Control-Allow-Credentials: true');
+/* Compteur de vues des articles : aucun cookie, aucune donnée personnelle gardée.
+   L'adresse IP ne sert qu'à ne pas compter deux fois la même lecture (empreinte effacée sous 24 h). */
+if (str_ends_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/api/vue') && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $slug = class_exists('Normalizer') ? Normalizer::normalize(trim((string) file_get_contents('php://input', false, null, 0, 600)), Normalizer::FORM_C) : '';
+    $robot = preg_match('~bot|crawl|spider|slurp|preview|headless|lighthouse|python|curl|wget~i', $_SERVER['HTTP_USER_AGENT'] ?? '');
+    if (!$robot && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $slug)) {
+        $base = new PDO('sqlite:' . $prive . '/base.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3]);
+        $base->exec('CREATE TABLE IF NOT EXISTS vues (slug TEXT NOT NULL, jour TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (slug, jour));
+            CREATE TABLE IF NOT EXISTS vus (h TEXT PRIMARY KEY, quand INTEGER NOT NULL)');
+        $h = hash_hmac('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . $slug . '|' . gmdate('Y-m-d'), $config['cle']);
+        $deja = $base->prepare('INSERT OR IGNORE INTO vus VALUES (?, ?)');
+        $deja->execute([$h, time()]);
+        if ($deja->rowCount() === 1) {
+            $base->prepare('INSERT INTO vues VALUES (?, ?, 1) ON CONFLICT (slug, jour) DO UPDATE SET n = n + 1')->execute([$slug, gmdate('Y-m-d')]);
+            if (random_int(1, 100) === 1) $base->prepare('DELETE FROM vus WHERE quand < ?')->execute([time() - 86400]);
+        }
+    }
+    http_response_code(204);
+    exit;
+}
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     header('Access-Control-Allow-Methods: POST');
     header('Access-Control-Allow-Headers: content-type, x-agora');
@@ -647,6 +667,13 @@ $actions = [
     },
 
     'robot' => fn () => deposerGuide(),
+    'vues' => function () {
+        exiger();
+        sql('CREATE TABLE IF NOT EXISTS vues (slug TEXT NOT NULL, jour TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (slug, jour))');
+        $l = [];
+        foreach (sql('SELECT slug, SUM(n) AS total, MIN(jour) AS depuis FROM vues GROUP BY slug')->fetchAll() as $x) $l[$x['slug']] = ['total' => (int) $x['total'], 'depuis' => $x['depuis']];
+        return ['vues' => $l];
+    },
     'robot-etat' => function () { exiger('admin'); reglages(); return ['actif' => (bool) sql("SELECT 1 FROM reglages WHERE cle = 'robot'")->fetch()]; },
     'robot-cle' => function () {
         $c = exiger('admin');

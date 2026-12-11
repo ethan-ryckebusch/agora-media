@@ -22,6 +22,14 @@
   });
 })();
 
+/* -------------------------------------------- Nombre de lectures d'un article
+   Compteur sans cookie ni donnée personnelle, affiché seulement dans l'espace rédaction. */
+(function () {
+  var m = location.pathname.match(/^\/article\/([^\/]+?)(?:\.html)?\/?$/);
+  if (!m || !navigator.sendBeacon || location.hostname !== 'agora-media.fr') return;
+  try { navigator.sendBeacon('https://www.agora-media.fr/api/vue', new Blob([decodeURIComponent(m[1]).normalize('NFC')], { type: 'text/plain' })); } catch (e) {}
+})();
+
 /* ------------------------------------------- Accord du visiteur pour YouTube */
 var agoraYoutube = (function () {
   /* Accord du visiteur pour YouTube : donné avec les cookies (analytics.js). S'il ne les a

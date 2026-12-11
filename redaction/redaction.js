@@ -728,7 +728,8 @@
 
   function vueTableau() {
     afficher(h('p', { class: 'r-chargement', text: 'Chargement de tes articles…' }));
-    Promise.all([chargerArticles(true), chargerPropositions()]).then(function (r) {
+    Promise.all([chargerArticles(true), chargerPropositions(), api('vues').catch(function () { return { vues: {} }; })]).then(function (r) {
+      var vues = r[2].vues || {};
       var articles = r[0], props = r[1].filter(function (p) { return p.type === 'article'; });
       var moi = session.auteur;
       var miens = function (a) { return estChef() || (moi && a.auteurs.indexOf(moi) >= 0) || a.soumis_par === session.compte; };
@@ -754,7 +755,8 @@
         publies.length ? h('div', { class: 'r-liste' }, publies.map(function (a) {
           var dep = a.publie === false;
           return ligne(urlImage(a.image), texteBrut(a.titre),
-            (a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (a.date_affichee || dateFr(a.publication)),
+            [(a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (a.date_affichee || dateFr(a.publication)) + ' · ',
+              h('span', { class: 'r-vues', title: vues[a.slug] ? 'Lectures comptées depuis le ' + dateFr(vues[a.slug].depuis) : 'Aucune lecture comptée pour l’instant' }, '👁 ' + ((vues[a.slug] || {}).total || 0).toLocaleString('fr-FR'))],
             dep ? { cle: 'depublie', texte: 'Dépublié' } : { cle: 'publie', texte: 'En ligne' },
             [dep ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
               h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier'),

@@ -2,3 +2,4 @@ _serveur/agora-prive/config.php
 *.sqlite*
 .DS_Store
 assets/img/partage/google/
+mot-cle/

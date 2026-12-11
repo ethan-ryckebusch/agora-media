@@ -195,6 +195,11 @@ def completer(a, equipe):
     a.setdefault("titre_page", f"{a['titre']} | Agora")
     if not a.get("date_affichee"):
         a["date_affichee"] = date_fr(a["publication"])
+    elif not re.search(r"\d{4}", a["date_affichee"]):
+        # anciennes dates sans année (« 6 juin ») : l'année est ajoutée
+        a["date_affichee"] += " " + str(datetime.fromisoformat(a["publication"].replace("Z", "+00:00")).astimezone(PARIS).year)
+    if a.get("maj_affichee") and not re.search(r"\d{4}", a["maj_affichee"]):
+        a["maj_affichee"] += " " + str(datetime.fromisoformat(a["modification"].replace("Z", "+00:00")).astimezone(PARIS).year)
     if "maj_affichee" not in a:
         a["maj_affichee"] = date_fr(a["modification"]) if a["modification"][:10] != a["publication"][:10] else None
     if not a.get("temps_lecture"):
@@ -278,7 +283,7 @@ def page_article(a, articles, gabarit):
         "    </div>",
         "",
         '    <ul class="article__tags">',
-        *[f'      <li><a class="article__tag" href="../tous-les-articles">{t}</a></li>' for t in a["tags"]],
+        *[f'      <li><a class="article__tag" href="../mot-cle/{slug_mot(t)}">{t}</a></li>' for t in a["tags"]],
         "    </ul>",
         "",
         '    <p class="article__categories">',
@@ -348,6 +353,50 @@ def grille(fichier, liste):
     remplacer_zone(fichier, '<div class="post-list">\n', "      </div>\n    </div>\n  </section>", contenu)
 
 
+# ----------------------------------------------------------- mots-clés
+
+def slug_mot(t):
+    """« Assemblée nationale » -> « assemblee-nationale »."""
+    s = unicodedata.normalize("NFD", html.unescape(t).lower())
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "mot"
+
+
+def en_sous_dossier(page):
+    """Adresses relatives d'une page de la racine, réécrites pour un sous-dossier."""
+    page = re.sub(r'((?:href|src)=")(?!https?:|mailto:|#|/|\.\./|data:)', r"\1../", page)
+    return page.replace('href=".././"', 'href="../"')
+
+
+def pages_mots_cles(publies, gabarit):
+    """Une page par mot-clé, avec tous les articles qui le citent. Indexée par Google
+    à partir de 3 articles ; en dessous, elle sert aux lecteurs sans diluer le site."""
+    dossier = RACINE / "mot-cle"
+    if dossier.exists():
+        for f in dossier.glob("*.html"):
+            f.unlink()
+    dossier.mkdir(exist_ok=True)
+    groupes = {}
+    for a in publies:
+        for t in a["tags"]:
+            groupes.setdefault(slug_mot(t), []).append((t, a))
+    for s, liens in groupes.items():
+        nom = max({t for t, _ in liens}, key=lambda t: sum(1 for x, _ in liens if x == t))
+        liste = list({a["slug"]: a for _, a in liens}.values())
+        brut = html.unescape(nom)
+        page = gabarit.replace("@@NOM@@", nom).replace("@@DESCRIPTION@@", esc(
+            f"Tous les articles d’Agora sur le thème « {brut} » : comprendre la politique simplement."))
+        page = page.replace("<title>" + nom + " | Agora</title>", f"<title>{nom} : nos articles | Agora</title>", 1)
+        tete = (f'<meta name="robots" content="{"index, follow" if len(liste) >= 3 else "noindex, follow"}">\n'
+                f'<link rel="canonical" href="https://agora-media.fr/mot-cle/{s}">\n')
+        page = page.replace('<link rel="icon"', tete + '<link rel="icon"', 1)
+        f = dossier / f"{s}.html"
+        f.write_text(page, encoding="utf-8")
+        grille(f, liste)
+        f.write_text(en_sous_dossier(f.read_text(encoding="utf-8")), encoding="utf-8")
+    return len(groupes)
+
+
 # ------------------------------------------------------------------ main
 
 def main():
@@ -392,6 +441,8 @@ def main():
                                    else f"Les articles écrits par {membre['nom']}, {role} d’Agora.")), encoding="utf-8")
         grille(page, [a for a in publies if slug in a["auteurs"]])
 
+    n_mots = pages_mots_cles(publies, gabarit_auteur)
+
     # accueil : 1 article en vedette + 3
     # Les nouveaux articles (publiés depuis l'éditeur) passent en tête, du plus récent
     # au plus ancien, devant la sélection historique d'accueil.json.
@@ -408,7 +459,7 @@ def main():
     remplacer_zone(RACINE / "index.html", '<div class="articles-grid">\n',
                    "      </div>\n\n      <div class=\"articles-section__actions\">", "\n".join(cartes))
 
-    print(f"{len(publies)} articles publiés générés.")
+    print(f"{len(publies)} articles publiés générés, {n_mots} pages de mots-clés.")
 
 
 if __name__ == "__main__":
