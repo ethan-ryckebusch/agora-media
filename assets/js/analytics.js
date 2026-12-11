@@ -15,22 +15,46 @@
   var EN_LOCAL = location.protocol === 'file:' ||
     /^(localhost|127\.|192\.168\.|\[::1\])/.test(location.hostname);
 
+  /* Le choix est gardé en double (stockage du navigateur et cookie) : si l'un des deux est
+     effacé, l'autre le restaure et la bannière n'est pas réaffichée. Ce cookie ne contient
+     que la réponse et sa date ; il est dispensé de consentement. */
+  function valide(c) {
+    return !!c && (c.choix === 'oui' || c.choix === 'non') && Date.now() - c.date < DUREE_CHOIX;
+  }
+
+  function lireTout() {
+    var local = null, cookie = null;
+    try { local = JSON.parse(localStorage.getItem(CLE)); } catch (e) {}
+    var m = document.cookie.match(/(?:^|; )agora-consentement=(oui|non)\.(\d+)\.(\d+)/);
+    if (m) cookie = { choix: m[1], date: Number(m[2]), version: Number(m[3]) };
+    if (!valide(local)) local = null;
+    if (!valide(cookie)) cookie = null;
+    return local && cookie ? (cookie.date > local.date ? cookie : local) : local || cookie;
+  }
+
   function lireChoix() {
-    try {
-      var c = JSON.parse(localStorage.getItem(CLE));
-      /* Un « oui » donné avant que YouTube soit annoncé (version 2) est redemandé. */
-      if (c && c.choix === 'oui' && c.version !== 2) return null;
-      if (c && (c.choix === 'oui' || c.choix === 'non') && Date.now() - c.date < DUREE_CHOIX) return c.choix;
-    } catch (e) {}
-    return null;
+    var c = lireTout();
+    return c ? c.choix : null;
+  }
+
+  function ecrire(c) {
+    try { localStorage.setItem(CLE, JSON.stringify(c)); } catch (e) {}
+    document.cookie = CLE + '=' + c.choix + '.' + c.date + '.' + (c.version || 1) +
+      '; Max-Age=' + Math.floor((c.date + DUREE_CHOIX - Date.now()) / 1000) + '; Path=/; SameSite=Lax' +
+      (location.protocol === 'https:' ? '; Secure' : '');
   }
 
   function enregistrer(choix) {
-    try { localStorage.setItem(CLE, JSON.stringify({ choix: choix, date: Date.now(), version: 2 })); } catch (e) {}
+    ecrire({ choix: choix, date: Date.now(), version: 2 });
   }
 
-  /* Utilisé par le carrousel vidéo (site.js) : accepter les cookies vaut accord pour YouTube. */
-  window.agoraConsentement = lireChoix;
+  /* Utilisé par le carrousel vidéo (site.js) : accepter les cookies vaut accord pour YouTube.
+     Un « oui » donné avant que YouTube soit annoncé (version 2) ne vaut que pour la mesure
+     d'audience : la bannière n'est pas réaffichée, la question est posée au clic sur une vidéo. */
+  window.agoraConsentement = function () {
+    var c = lireTout();
+    return c && (c.choix === 'non' || c.version === 2) ? c.choix : null;
+  };
 
   var gaCharge = false;
   function chargerAnalytics() {
@@ -123,6 +147,8 @@
 
   function demarrer() {
     ajouterLienPied();
+    var memoire = lireTout();
+    if (memoire) ecrire(memoire);   // remet à niveau les deux copies
     var choix = lireChoix();
     if (choix === 'oui') chargerAnalytics();
     else if (choix === null) afficher();
