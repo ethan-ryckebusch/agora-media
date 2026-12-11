@@ -1,30 +1,21 @@
 /* Agora — espace rédaction.
  *
- * Fonctionne sans serveur : la page parle directement à l'API GitHub.
- *  - Chaque membre a un « coffre » (dans _contenu/acces/comptes.json) chiffré par son mot de passe
- *    (PBKDF2 600 000 itérations + AES-GCM). Le coffre contient les clés d'équipe.
- *  - Les clés d'équipe déchiffrent les jetons GitHub (_contenu/acces/cles.json) :
- *      « redacteur » : jeton du compte robot (propose les articles en pull request) ;
- *      « chef »      : jeton du compte d'Ethan (valide et publie).
- *  - Rien n'est mis en ligne sans validation : la branche main est protégée sur GitHub.
- *  - Les jetons ne vivent qu'en mémoire : recharger la page = se reconnecter.
+ *  - Connexion par e-mail et mot de passe, puis code à 6 chiffres reçu par e-mail.
+ *  - Toutes les actions passent par le serveur Agora (www.agora-media.fr/api, code dans _serveur/) :
+ *    il vérifie les droits et détient seul les clés GitHub. Aucun secret n'arrive dans cette page.
  */
 (function () {
   'use strict';
 
   if (window.top !== window.self) { document.documentElement.textContent = ''; return; }
 
-  var DEPOT = 'ethan-ryckebusch/agora-media';
-  var API = 'https://api.github.com';
-  var ITERATIONS = 600000;
-  var CHEMIN_COMPTES = '_contenu/acces/comptes.json';
-  var CHEMIN_CLES = '_contenu/acces/cles.json';
+  var SERVEUR = 'https://www.agora-media.fr/api/';   /* serveur de connexion (code dans _serveur/) */
   var RUBRIQUES = { 'société': 'Société', 'économie': 'Économie', 'international': 'International', 'histoire': 'Histoire', 'institutions': 'Institutions' };
   var ROLES = { redacteur: 'Rédacteur·rice', chef: 'Rédacteur·rice en chef', admin: 'Administrateur·rice' };
   var MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
   var INACTIVITE = 2 * 60 * 60 * 1000;
 
-  var session = null;          // { compte, nom, role, auteur, jetons: {redacteur, chef}, cles: {redacteur, chef} }
+  var session = null;          // { compte, nom, role, auteur, email } : aucune clé n'arrive jamais jusqu'ici
   var cache = { equipe: null, articles: null, gabarit: null };
   var app = document.getElementById('app');
 
@@ -123,217 +114,77 @@
     return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; });
   }
 
-  /* ================================================================ crypto */
-
-  var enc = new TextEncoder(), dec = new TextDecoder();
-  function b64(buf) {
-    var s = '', b = new Uint8Array(buf);
-    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
-    return btoa(s);
-  }
-  function deb64(s) {
-    var bin = atob(s), b = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-    return b;
-  }
-  function aleatoire(n) { return crypto.getRandomValues(new Uint8Array(n)); }
-
-  function cleDepuisMotDePasse(mdp, sel) {
-    return crypto.subtle.importKey('raw', enc.encode(mdp), 'PBKDF2', false, ['deriveKey']).then(function (base) {
-      return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: sel, iterations: ITERATIONS, hash: 'SHA-256' },
-        base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    });
-  }
-  function cleBrute(octets) {
-    return crypto.subtle.importKey('raw', octets, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  }
-  function chiffrer(cle, texte) {
-    var iv = aleatoire(12);
-    return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, cle, enc.encode(texte)).then(function (c) {
-      return { iv: b64(iv), donnees: b64(c) };
-    });
-  }
-  function dechiffrer(cle, boite) {
-    return crypto.subtle.decrypt({ name: 'AES-GCM', iv: deb64(boite.iv) }, cle, deb64(boite.donnees)).then(function (c) {
-      return dec.decode(c);
-    });
-  }
-
-  /* Identifiant de compte = empreinte SHA-256 de l'adresse e-mail : le fichier des comptes est
-     public sur GitHub, l'adresse elle-même n'y figure jamais. */
   var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
   function normaliserEmail(v) { return String(v).trim().toLowerCase(); }
-  function idCompte(email) {
-    return crypto.subtle.digest('SHA-256', enc.encode('agora:' + normaliserEmail(email))).then(function (d) {
-      return Array.prototype.map.call(new Uint8Array(d), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('').slice(0, 24);
-    });
-  }
-
-  /* Mot de passe : 4 groupes de 5 caractères sans ambiguïté (≈ 100 bits). */
-  function genererMotDePasse() {
-    var alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
-    var b = aleatoire(20), s = '';
-    for (var i = 0; i < 20; i++) {
-      s += alphabet[b[i] % alphabet.length];
-      if (i % 5 === 4 && i < 19) s += '-';
-    }
-    return s;
-  }
-
-  /* Coffre d'un membre : clés d'équipe chiffrées par son mot de passe. */
-  function fabriquerCoffre(mdp, clesEquipe) {
-    var sel = aleatoire(16);
-    return cleDepuisMotDePasse(mdp, sel).then(function (k) {
-      return chiffrer(k, JSON.stringify(clesEquipe));
-    }).then(function (boite) {
-      return { sel: b64(sel), iv: boite.iv, coffre: boite.donnees };
-    });
-  }
-  function ouvrirCoffre(mdp, compte) {
-    return cleDepuisMotDePasse(mdp, deb64(compte.sel)).then(function (k) {
-      return dechiffrer(k, { iv: compte.iv, donnees: compte.coffre });
-    }).then(JSON.parse);
-  }
-
   /* ================================================================ GitHub */
 
-  function gh(jeton, methode, chemin, corps, brut) {
-    var opts = { method: methode, cache: 'no-store', headers: { 'Accept': brut ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } };
-    if (jeton) opts.headers.Authorization = 'Bearer ' + jeton;
-    if (corps !== undefined) { opts.body = JSON.stringify(corps); opts.headers['Content-Type'] = 'application/json'; }
-    var url = chemin.indexOf('http') === 0 ? chemin : API + chemin;
-    return fetch(url, opts).then(function (r) {
-      if (r.status === 204) return null;
-      return (brut && r.ok ? r.text() : r.json().catch(function () { return {}; })).then(function (d) {
-        if (!r.ok) {
-          var e = new Error(messageErreur(r.status, d));
-          e.status = r.status; e.details = d;
-          throw e;
-        }
-        return d;
+  /* Toutes les actions passent par le serveur Agora, qui vérifie les droits et parle à GitHub. */
+  function api(action, corps) {
+    return fetch(SERVEUR + action, {
+      method: 'POST', credentials: 'include', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Agora': '1' },
+      body: JSON.stringify(corps || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.ok) return d;
+        var e = new Error(d.erreur || 'Le serveur ne répond pas correctement. Réessaie dans un instant.');
+        e.status = r.status;
+        if (r.status === 401 && session) deconnexion('Ta session a expiré. Reconnecte-toi : ton travail en cours est gardé sur cet appareil.', true);
+        throw e;
       });
-    }, function () { throw new Error('Impossible de joindre GitHub. Vérifie ta connexion internet.'); });
+    }, function () { throw new Error('Impossible de joindre le serveur. Vérifie ta connexion internet.'); });
   }
-  function messageErreur(status, d) {
-    var m = (d && d.message) || '';
-    if (status === 401) return 'Clé GitHub refusée (expirée ou supprimée). Préviens un administrateur.';
-    if (status === 403 && /rate limit/i.test(m)) return 'Trop de requêtes vers GitHub : réessaie dans quelques minutes.';
-    if (status === 403) return 'GitHub refuse cette action (droits insuffisants).';
-    if (status === 404) return 'Élément introuvable sur GitHub.';
-    if (status === 409) return 'Conflit : quelqu’un a modifié la même chose en même temps. Recharge et réessaie.';
-    if (status === 422) return 'GitHub a refusé la demande : ' + m;
-    return 'Erreur GitHub (' + status + ') ' + m;
-  }
-  function enc64(texte) { return b64(enc.encode(texte)); }
+  function lire(p, brut) { return api('lire', { chemin: p, brut: !!brut }).then(function (r) { return r.donnees; }); }
   function chemin(p) { return p.split('/').map(encodeURIComponent).join('/'); }
 
-  /* Lecture publique sans quota d'API (utilisée avant la connexion). */
-  function lirePublic(p) {
-    return fetch('https://raw.githubusercontent.com/' + DEPOT + '/main/' + chemin(p) + '?t=' + Date.now(), { cache: 'no-store' }).then(function (r) {
-      if (r.status === 404) { var e = new Error('Élément introuvable sur GitHub.'); e.status = 404; throw e; }
-      if (!r.ok) throw new Error('GitHub ne répond pas (' + r.status + '). Réessaie dans un instant.');
-      return r.text();
-    }, function () { throw new Error('Impossible de joindre GitHub. Vérifie ta connexion internet.'); });
-  }
+  function lireFichier(p, ref) { return lire('/contents/' + chemin(p) + '?ref=' + encodeURIComponent(ref || 'main'), true); }
+  function lireJSON(p, ref) { return lireFichier(p, ref).then(JSON.parse); }
 
-  function lireFichier(jeton, p, ref) {
-    return gh(jeton, 'GET', '/repos/' + DEPOT + '/contents/' + chemin(p) + '?ref=' + encodeURIComponent(ref || 'main') + '&_=' + Date.now(), undefined, true);
+  /* Écrit plusieurs fichiers en un seul enregistrement sur une branche (créée si besoin). */
+  function commit(branche, fichiers, message) {
+    return api('enregistrer', { branche: branche, fichiers: fichiers, message: message }).then(function (r) { return r.sha; });
   }
-  function lireJSON(jeton, p, ref) { return lireFichier(jeton, p, ref).then(JSON.parse); }
-
-  /* Écrit plusieurs fichiers en un seul commit sur une branche (créée si besoin). */
-  function commit(jeton, branche, fichiers, message, depuis) {
-    return commitUneFois(jeton, branche, fichiers, message, depuis).catch(function (e) {
-      if (e.status === 422 && /fast forward|fast-forward/i.test((e.details && e.details.message) || '')) {
-        return new Promise(function (ok) { setTimeout(ok, 1500); }).then(function () {
-          return commitUneFois(jeton, branche, fichiers, message, depuis);
-        });
-      }
-      throw e;
-    });
-  }
-
-  function commitUneFois(jeton, branche, fichiers, message, depuis) {
-    var ref = '/repos/' + DEPOT + '/git/refs/heads/' + chemin(branche);
-    var base;
-    return gh(jeton, 'GET', '/repos/' + DEPOT + '/git/ref/heads/' + chemin(branche)).then(function (r) {
-      return { sha: r.object.sha, existe: true };
-    }, function (e) {
-      if (e.status !== 404) throw e;
-      return gh(jeton, 'GET', '/repos/' + DEPOT + '/git/ref/heads/' + chemin(depuis || 'main')).then(function (r) {
-        return { sha: r.object.sha, existe: false };
-      });
-    }).then(function (b) {
-      base = b;
-      return gh(jeton, 'GET', '/repos/' + DEPOT + '/git/commits/' + b.sha);
-    }).then(function (c) {
-      return Promise.all(fichiers.map(function (f) {
-        if (f.supprimer) return Promise.resolve({ path: f.chemin, mode: '100644', type: 'blob', sha: null });
-        return gh(jeton, 'POST', '/repos/' + DEPOT + '/git/blobs', { content: f.base64 || enc64(f.contenu), encoding: 'base64' })
-          .then(function (blob) { return { path: f.chemin, mode: '100644', type: 'blob', sha: blob.sha }; });
-      })).then(function (arbre) {
-        return gh(jeton, 'POST', '/repos/' + DEPOT + '/git/trees', { base_tree: c.tree.sha, tree: arbre });
-      });
-    }).then(function (t) {
-      return gh(jeton, 'POST', '/repos/' + DEPOT + '/git/commits', { message: message, tree: t.sha, parents: [base.sha] });
-    }).then(function (nc) {
-      if (base.existe) return gh(jeton, 'PATCH', ref, { sha: nc.sha, force: false }).then(function () { return nc.sha; });
-      return gh(jeton, 'POST', '/repos/' + DEPOT + '/git/refs', { ref: 'refs/heads/' + branche, sha: nc.sha }).then(function () { return nc.sha; });
-    });
+  function proposer(branche, titre) {
+    return api('proposer', { branche: branche, titre: titre }).then(function (r) { return r.proposition; });
   }
 
   /* ================================================================ données */
 
   function chargerEquipe(forcer) {
     if (cache.equipe && !forcer) return Promise.resolve(cache.equipe);
-    return lireJSON(session.jetons.redacteur, '_contenu/equipe.json').then(function (e) { cache.equipe = e; return e; });
+    return lireJSON('_contenu/equipe.json').then(function (e) { cache.equipe = e; return e; });
   }
 
-  /* Tous les articles de main (lecture groupée via l'arbre Git, mise en cache par empreinte). */
-  var blobs = {};
   function chargerArticles(forcer) {
     if (cache.articles && !forcer) return Promise.resolve(cache.articles);
-    var j = session.jetons.redacteur;
-    return gh(j, 'GET', '/repos/' + DEPOT + '/git/trees/main?recursive=1').then(function (t) {
+    return api('articles').then(function (r) {
       cache.chemins = {};
-      t.tree.forEach(function (x) { cache.chemins[x.path] = true; });
-      var fichiers = t.tree.filter(function (x) { return /^_contenu\/articles\/[^/]+\.json$/.test(x.path); });
-      return Promise.all(fichiers.map(function (f) {
-        if (blobs[f.sha]) return blobs[f.sha];
-        return gh(j, 'GET', '/repos/' + DEPOT + '/git/blobs/' + f.sha).then(function (b) {
-          var a = JSON.parse(dec.decode(deb64(b.content.replace(/\n/g, ''))));
-          a.slug = f.path.slice('_contenu/articles/'.length, -5).normalize('NFC');
-          blobs[f.sha] = a;
-          return a;
-        });
-      }));
-    }).then(function (liste) {
-      liste.sort(function (a, b) { return a.publication < b.publication ? 1 : -1; });
-      cache.articles = liste;
-      return liste;
+      r.chemins.forEach(function (x) { cache.chemins[x] = true; });
+      r.articles.sort(function (a, b) { return a.publication < b.publication ? 1 : -1; });
+      cache.articles = r.articles;
+      return cache.articles;
     });
   }
 
   /* Propositions en cours : branches redaction/* + pull requests ouvertes. */
   function chargerPropositions() {
-    var j = session.jetons.redacteur;
     return Promise.all([
-      gh(j, 'GET', '/repos/' + DEPOT + '/git/matching-refs/heads/redaction/'),
-      gh(j, 'GET', '/repos/' + DEPOT + '/pulls?state=open&per_page=100')
+      lire('/git/matching-refs/heads/redaction/'),
+      lire('/pulls?state=open&per_page=100')
     ]).then(function (r) {
       var refs = r[0], prs = r[1];
       return Promise.all(refs.map(function (ref) {
         var branche = ref.ref.replace('refs/heads/', '');
         var pr = prs.filter(function (p) { return p.head.ref === branche; })[0] || null;
-        return gh(j, 'GET', '/repos/' + DEPOT + '/compare/main...' + chemin(branche)).then(function (cmp) {
+        return lire('/compare/main...' + chemin(branche)).then(function (cmp) {
           var f = (cmp.files || []).filter(function (x) { return /^_contenu\/articles\/[^/]+\.json$/.test(x.filename) || /^_contenu\/acces\//.test(x.filename) || x.filename === '_contenu/equipe.json'; });
           var fa = f.filter(function (x) { return x.filename.indexOf('_contenu/articles/') === 0; })[0];
           if (!fa) return { branche: branche, pr: pr, type: 'equipe' };
-          return lireJSON(j, fa.filename, branche).then(function (a) {
+          return lireJSON(fa.filename, branche).then(function (a) {
             a.slug = fa.filename.slice('_contenu/articles/'.length, -5).normalize('NFC');
             var p = { branche: branche, pr: pr, article: a, type: 'article', avis: [] };
             if (!pr) return p;
-            return gh(j, 'GET', '/repos/' + DEPOT + '/pulls/' + pr.number + '/reviews').then(function (avis) {
+            return lire('/pulls/' + pr.number + '/reviews').then(function (avis) {
               p.avis = avis; return p;
             });
           });
@@ -354,7 +205,7 @@
 
   function chargerGabarit() {
     if (cache.gabarit) return Promise.resolve(cache.gabarit);
-    return lireFichier(session.jetons.redacteur, '_gabarits/article.html').then(function (g) { cache.gabarit = g; return g; });
+    return lireFichier('_gabarits/article.html').then(function (g) { cache.gabarit = g; return g; });
   }
 
   /* ================================================================ articles : calculs */
@@ -740,78 +591,94 @@
 
   /* ================================================================ connexion */
 
-  function vueConnexion(message) {
+  function ecranConnexion(titre, texte, contenu) {
     document.getElementById('nav').hidden = true;
-    var id = h('input', { type: 'text', inputmode: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
-    var mdp = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
+    afficher(h('div', { class: 'r-connexion' }, h('div', { class: 'r-carte' }, h('h1', { text: titre }), h('p', { text: texte }), contenu)));
+  }
+  function caseAfficher() {
+    var champs = Array.prototype.slice.call(arguments);
+    return h('label', { class: 'r-case r-case--petite' }, h('input', { type: 'checkbox', onchange: function (e) { champs.forEach(function (c) { c.type = e.target.checked ? 'text' : 'password'; }); } }), 'Afficher le mot de passe');
+  }
+  function champCode() {
+    return h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '9', required: true, spellcheck: 'false' });
+  }
+  function formulaireSimple(bouton, envoi) {
     var err = h('p', { class: 'r-erreur', role: 'alert' });
-    var voir = h('label', { class: 'r-case r-case--petite' }, h('input', { type: 'checkbox', onchange: function (e) { mdp.type = e.target.checked ? 'text' : 'password'; } }), 'Afficher le mot de passe');
-    var bouton = h('button', { type: 'submit', class: 'r-btn' }, 'Se connecter');
-    var form = h('form', { onsubmit: function (e) {
+    var enfants = Array.prototype.slice.call(arguments, 2);
+    return h('form', { onsubmit: function (e) {
       e.preventDefault();
       err.textContent = '';
-      occupe(bouton, connexion(id.value, normaliserMotDePasse(mdp.value)).then(function () {
-        mdp.value = '';
-        route();
-      }).catch(function (e) { err.textContent = e.message; }));
-    } }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), voir, err, bouton);
-    afficher(h('div', { class: 'r-connexion' }, h('div', { class: 'r-carte' },
-      h('h1', { text: 'Espace rédaction' }),
-      h('p', { text: message || 'Connecte-toi avec ton adresse e-mail et le mot de passe fourni par l’équipe Agora.' }),
-      form)));
+      occupe(bouton, envoi().catch(function (x) { err.textContent = x.message; }));
+    } }, enfants, err, bouton);
+  }
+  function entrer(r) {
+    var c = r.compte;
+    session = { compte: c.id, nom: c.nom, role: c.role, auteur: c.auteur, email: c.email };
+    dernierGeste = Date.now();
+    return chargerEquipe(true).then(function () { route(); });
+  }
+
+  function vueConnexion(message) {
+    var id = h('input', { type: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
+    var mdp = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
+    var oubli = h('p', { class: 'r-aide u-mt16' }, h('a', { href: '#/mot-de-passe-oublie' }, 'Première connexion ou mot de passe oublié'));
+    ecranConnexion('Espace rédaction', message || 'Connecte-toi avec ton adresse e-mail et ton mot de passe.', [
+      formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Se connecter'), function () {
+        return api('connexion', { email: normaliserEmail(id.value), mdp: mdp.value }).then(function (r) {
+          if (r.compte) return entrer(r);
+          vueCode(r.defi, r.vers);
+        });
+      }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), caseAfficher(mdp)), oubli]);
     id.focus();
   }
 
-  /* Les mots de passe générés ont la forme xxxxx-xxxxx-xxxxx-xxxxx : on ignore les espaces,
-     majuscules ou mots collés par erreur autour (ex. « Copier »). */
-  function normaliserMotDePasse(v) {
-    var m = String(v).toLowerCase().replace(/\s+/g, '').match(/[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}-[a-z0-9]{5}/);
-    return m ? m[0] : v;
+  function vueCode(defi, vers) {
+    var code = champCode();
+    var retenir = h('input', { type: 'checkbox' });
+    ecranConnexion('Vérifie tes e-mails', 'Un code à 6 chiffres vient d’être envoyé à ' + vers + '. Il est valable 10 minutes.', [
+      formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Valider'), function () {
+        return api('code', { defi: defi, code: code.value, retenir: retenir.checked }).then(entrer);
+      }, champ('Code reçu par e-mail', code, 'Rien reçu ? Regarde dans les courriers indésirables.'),
+        h('label', { class: 'r-case r-case--petite' }, retenir, 'Ne plus demander de code sur cet appareil pendant 30 jours')),
+      h('p', { class: 'r-aide u-mt16' }, h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () { vueConnexion(); } }, 'Recommencer'))]);
+    code.focus();
   }
 
-  function connexion(email, mdp) {
-    var identifiant;
-    return idCompte(email).then(function (h) { identifiant = h; return lirePublic(CHEMIN_COMPTES); }).then(JSON.parse, function (e) {
-      if (e.status === 404) { location.hash = '#/installation'; throw new Error('L’espace rédaction n’est pas encore installé.'); }
-      throw e;
-    }).then(function (comptes) {
-      var c = comptes.comptes[identifiant];
-      var ancien = null;
-      if (!c && String(email).indexOf('@') < 0) {
-        /* comptes créés avant le passage à l'adresse e-mail (ex. « ethan ») */
-        ancien = normaliserEmail(email);
-        c = comptes.comptes[ancien];
-        identifiant = ancien;
-      }
-      if (!c) throw new Error(String(email).indexOf('@') < 0
-        ? 'Identifiant inconnu. Connecte-toi avec ton adresse e-mail.'
-        : 'Aucun accès n’est enregistré pour cette adresse e-mail. Vérifie qu’elle est bien écrite, ou demande à un administrateur avec quelle adresse ton accès a été créé.');
-      return ouvrirCoffre(mdp, c).catch(function () { throw new Error('Mot de passe incorrect pour cette adresse e-mail.'); }).then(function (coffre) {
-        return lirePublic(CHEMIN_CLES).then(JSON.parse).then(function (cles) {
-          /* le coffre contient les clés d'équipe : { redacteur: …, chef: … } */
-          var roles = Object.keys(coffre);
-          return Promise.all(roles.map(function (r) {
-            return cleBrute(deb64(coffre[r])).then(function (k) { return dechiffrer(k, cles[r]); });
-          })).then(function (jetons) {
-            var s = { compte: identifiant, provisoire: !!c.provisoire, ancienIdentifiant: !!ancien, nom: c.nom, role: c.role, auteur: c.auteur || null, jetons: {}, clesEquipe: coffre };
-            roles.forEach(function (r, i) { s.jetons[r] = jetons[i]; });
-            return s;
+  function vueOubli() {
+    var id = h('input', { type: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
+    var retour = h('p', { class: 'r-aide u-mt16' }, h('a', { href: '#/' }, '← Revenir à la connexion'));
+    ecranConnexion('Choisir mon mot de passe', 'Indique l’adresse e-mail de ton accès : tu recevras un code pour choisir ton mot de passe.', [
+      formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Recevoir un code'), function () {
+        var email = normaliserEmail(id.value);
+        return api('oubli', { email: email }).then(function (r) { etape2(r.defi, email); });
+      }, champ('Adresse e-mail', id)), retour]);
+    id.focus();
+
+    function etape2(defi, email) {
+      var code = champCode();
+      var courriel = h('input', { type: 'text', name: 'username', autocomplete: 'username', value: email, hidden: true });
+      var m1 = h('input', { type: 'password', name: 'new-password', autocomplete: 'new-password', required: true });
+      var m2 = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+      ecranConnexion('Choisir mon mot de passe', 'Si un accès existe pour cette adresse, un code vient de t’être envoyé. Il est valable 10 minutes.', [
+        formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Enregistrer et me connecter'), function () {
+          if (m1.value !== m2.value) return Promise.reject(new Error('Les deux mots de passe ne sont pas identiques.'));
+          return api('nouveau-mdp', { defi: defi, code: code.value, mdp: m1.value }).then(function (r) {
+            history.replaceState(null, '', '#/');
+            hashPrecedent = location.hash;
+            return entrer(r);
           });
-        });
-      });
-    }).then(function (s) {
-      session = s;
-      session.email = String(email).indexOf('@') > 0 ? normaliserEmail(email) : null;
-      dernierGeste = Date.now();
-      return chargerEquipe(true);
-    });
+        }, courriel, champ('Code reçu par e-mail', code, 'Rien reçu ? Regarde dans les courriers indésirables.'), champ('Nouveau mot de passe', m1, AIDE_MDP), champ('Confirme-le', m2), caseAfficher(m1, m2)), retour]);
+      code.focus();
+    }
   }
+  var AIDE_MDP = '12 caractères minimum, avec minuscules, majuscules, chiffres ou symboles. Une phrase de 20 caractères ou plus fonctionne aussi.';
 
-  function deconnexion(message) {
+  function deconnexion(message, dejaFait) {
+    if (!dejaFait) api('deconnexion').catch(function () { /* hors ligne */ });
     session = null;
     cache = { equipe: null, articles: null, gabarit: null };
-    blobs = {};
-    location.hash = '#/';
+    window.onbeforeunload = null;
+    if (location.hash !== '#/') { history.replaceState(null, '', '#/'); hashPrecedent = location.hash; }
     vueConnexion(message);
   }
   document.getElementById('deconnexion').addEventListener('click', function () { deconnexion('Tu es déconnecté·e.'); });
@@ -849,7 +716,6 @@
       var publies = articles.filter(miens);
 
       afficher(
-        session.ancienIdentifiant ? bandeauEmail() : null,
         h('div', { class: 'r-actions u-entre' },
           h('div', null, h('h1', { class: 'r-titre-page', text: 'Bonjour ' + session.nom.split(' ')[0] + ' !' }),
             h('p', { class: 'r-sous-titre', text: estChef() ? 'Tu vois tous les articles d’Agora.' : 'Voici tes articles.' })),
@@ -878,162 +744,58 @@
     }).catch(erreurVue);
   }
 
-  /* Règles pour un mot de passe choisi : le fichier des coffres est public, un mot de passe
-     faible pourrait être deviné hors ligne. Plus exigeant pour les comptes qui valident. */
-  function defautMotDePasse(m) {
-    var min = estChef() ? 14 : 12;
-    if (m !== m.trim()) return 'Pas d’espace au début ou à la fin.';
-    if (m.length < min) return 'Au moins ' + min + ' caractères.';
-    var types = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(function (r) { return r.test(m); }).length;
-    if (m.length < 20 && types < 3) return 'Mélange au moins trois types : minuscules, majuscules, chiffres, symboles (ou fais 20 caractères minimum, par exemple une phrase).';
-    if (/(agora|azerty|qwerty|123456|motdepasse|password|abcdef)/i.test(m)) return 'Trop prévisible : évite « agora », « azerty », « 123456 »…';
-    if (/(.)\1{3,}/.test(m)) return 'Évite les caractères répétés.';
-    var prenom = (session.nom || '').split(' ')[0].toLowerCase();
-    if (prenom.length > 2 && m.toLowerCase().indexOf(prenom) >= 0) return 'N’utilise pas ton prénom.';
-    return null;
-  }
+  function vueCompte() {
+    var membre = session.auteur && cache.equipe && cache.equipe[session.auteur];
+    var courriel = h('input', { type: 'text', name: 'username', autocomplete: 'username', value: session.email, hidden: true });
+    var actuel = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+    var m1 = h('input', { type: 'password', name: 'new-password', autocomplete: 'new-password', required: true });
+    var m2 = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+    var formMdp = formulaireSimple(h('button', { type: 'submit', class: 'r-btn u-mt18' }, 'Enregistrer mon mot de passe'), function () {
+      if (m1.value !== m2.value) return Promise.reject(new Error('Les deux mots de passe ne sont pas identiques.'));
+      return api('changer-mdp', { actuel: actuel.value, mdp: m1.value }).then(function () {
+        toast('Mot de passe changé ✔ Pense à le mettre à jour dans ton gestionnaire.');
+        route();
+      });
+    }, courriel, champ('Mot de passe actuel', actuel), h('div', { class: 'r-grille u-mt18' }, champ('Nouveau mot de passe', m1, AIDE_MDP), champ('Confirme-le', m2)));
 
-  function demandeMotDePasseEnCours() {
-    return gh(session.jetons.redacteur, 'GET', '/repos/' + DEPOT + '/git/matching-refs/heads/redaction/mdp-' + session.compte).then(function (r) { return r.length > 0; }).catch(function () { return false; });
-  }
-
-  function vueMotDePasse(premiere) {
-    afficher(h('p', { class: 'r-chargement', text: 'Chargement…' }));
-    demandeMotDePasseEnCours().then(function (enCours) {
-      var nouveau = h('input', { type: 'password', name: 'new-password', autocomplete: 'new-password' });
-      var confirmation = h('input', { type: 'password', autocomplete: 'new-password' });
-      var courriel = h('input', { type: 'text', name: 'username', autocomplete: 'username', hidden: true });
-      var err = h('p', { class: 'r-erreur', role: 'alert' });
-      var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
-      var b = h('button', { type: 'submit', class: 'r-btn' }, 'Enregistrer mon mot de passe');
-      var plusTard = premiere ? h('a', { class: 'r-btn r-btn--clair', href: '#/', onclick: function () { session.reporte = true; } }, 'Plus tard') : h('a', { class: 'r-btn r-btn--clair', href: '#/' }, 'Annuler');
-      var form = h('form', { onsubmit: function (e) {
-        e.preventDefault();
-        err.textContent = '';
-        var m = nouveau.value;
-        var defaut = defautMotDePasse(m);
-        if (defaut) { err.textContent = defaut; return; }
-        if (m !== confirmation.value) { err.textContent = 'Les deux mots de passe ne sont pas identiques.'; return; }
-        var branche = 'redaction/mdp-' + session.compte + '-' + Date.now().toString(36);
-        occupe(b, Promise.all([fabriquerCoffre(m, session.clesEquipe), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES)]).then(function (r) {
-          var cc = r[1];
-          if (!cc.comptes[session.compte]) throw new Error('Ton compte est introuvable.');
-          Object.assign(cc.comptes[session.compte], r[0]);
-          delete cc.comptes[session.compte].provisoire;
-          etat.textContent = 'Enregistrement…';
-          return commit(session.jetons.redacteur, branche, [{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'Nouveau mot de passe pour ' + session.nom);
-        }).then(function () {
-          return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: 'Équipe : nouveau mot de passe pour ' + session.nom, head: branche, base: 'main', body: session.nom + ' a choisi un nouveau mot de passe depuis l’espace rédaction.' });
-        }).then(function (pr) {
-          /* un rédacteur en chef valide lui-même ; sinon la demande attend un rédacteur en chef */
-          if (estChef()) return publier({ type: 'equipe', pr: pr, branche: branche }, function (x) { etat.textContent = x; }).then(function () { return true; });
-          return false;
-        }).then(function (actif) {
-          session.provisoire = false;
-          nouveau.value = ''; confirmation.value = '';
-          vider(app).appendChild(h('div', { class: 'r-carte' },
-            h('h2', { class: 'r-section-titre u-mt0', text: actif ? 'Mot de passe changé ✔' : 'Demande envoyée ✔' }),
-            h('p', { text: actif ? 'Ton nouveau mot de passe est actif d’ici une minute. Pense à le mettre à jour dans ton gestionnaire de mots de passe.'
-              : 'Par sécurité, un rédacteur en chef doit valider le changement. Dès qu’il l’aura fait, ton nouveau mot de passe remplacera l’ancien. D’ici là, continue d’utiliser ton mot de passe actuel. Pense à enregistrer le nouveau dans ton gestionnaire de mots de passe.' }),
-            h('a', { class: 'r-btn u-mt18', href: '#/' }, 'Continuer')));
-        }).catch(function (e) { etat.textContent = ''; err.textContent = e.message; }));
-      } }, courriel,
-        h('div', { class: 'r-grille' }, champ('Nouveau mot de passe', nouveau, (estChef() ? '14' : '12') + ' caractères minimum, avec minuscules, majuscules, chiffres ou symboles. Une phrase de 20 caractères ou plus fonctionne aussi.'), champ('Confirme-le', confirmation)),
-        err, h('div', { class: 'r-actions u-mt18' }, b, plusTard, etat));
-      var carteMdp = h('div', { class: 'r-carte' },
-        premiere ? h('h1', { class: 'r-titre-page', text: 'Choisis ton mot de passe' }) : h('h2', { class: 'r-section-titre u-mt0', text: 'Changer mon mot de passe' }),
-        h('p', { class: 'r-sous-titre', text: premiere ? 'Tu t’es connecté·e avec un mot de passe provisoire. Choisis maintenant le tien.' : 'Ton nouveau mot de passe remplacera l’actuel.' + (estChef() ? '' : ' Un rédacteur en chef devra valider le changement.') }),
-        enCours ? h('div', { class: 'r-alerte u-mb16' }, 'Un changement est déjà en attente de validation. Tu peux en demander un autre : c’est le dernier validé qui comptera.') : null,
-        form);
-      if (premiere) { afficher(carteMdp); nouveau.focus(); return; }
-      var membre = session.auteur && cache.equipe && cache.equipe[session.auteur];
-      afficher(
-        h('h1', { class: 'r-titre-page', text: 'Mon compte' }),
-        h('p', { class: 'r-sous-titre', text: 'Tes informations de connexion.' }),
-        h('div', { class: 'r-carte' },
-          h('dl', { class: 'r-infos' },
-            h('dt', { text: 'Nom' }), h('dd', { text: session.nom }),
-            h('dt', { text: 'Rôle' }), h('dd', { text: ROLES[session.role] }),
-            h('dt', { text: 'Adresse de connexion' }), h('dd', { text: session.email || 'Ancien identifiant : pense à enregistrer ton adresse e-mail ci-dessous.' }),
-            h('dt', { text: 'Page rédacteur' }), h('dd', null, membre ? h('a', { href: new URL('../' + session.auteur, location.href).href, target: '_blank', rel: 'noopener' }, membre.nom + ' sur agora-media.fr') : 'Aucune (tu ne signes pas d’articles)'))),
-        carteMdp,
-        carteEmail());
-      return;
-    }).catch(erreurVue);
-  }
-
-  /* Déplace l'accès vers une nouvelle adresse e-mail. Rédac chef : immédiat ; rédacteur : à valider. */
-  function changerEmail(email, surEtape) {
-    var nouvelId, branche = 'redaction/mdp-' + session.compte + '-' + Date.now().toString(36);
-    return idCompte(email).then(function (x) {
-      nouvelId = x;
-      if (nouvelId === session.compte) throw new Error('C’est déjà ton adresse de connexion.');
-      return lireJSON(session.jetons.redacteur, CHEMIN_COMPTES);
-    }).then(function (cc) {
-      if (cc.comptes[nouvelId]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
-      if (!cc.comptes[session.compte]) throw new Error('Ton compte est introuvable.');
-      cc.comptes[nouvelId] = cc.comptes[session.compte];
-      delete cc.comptes[session.compte];
-      var message = 'adresse de connexion de ' + session.nom + ' modifiée';
-      if (estChef()) return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], message, surEtape).then(function () { return true; });
-      return commit(session.jetons.redacteur, branche, [{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'Équipe : ' + message).then(function () {
-        return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: 'Équipe : ' + message, head: branche, base: 'main', body: session.nom + ' a demandé à changer son adresse de connexion.' });
-      }).then(function () { return false; });
-    }).then(function (actif) {
-      if (actif) { session.compte = nouvelId; session.ancienIdentifiant = false; session.email = email; }
-      return actif;
-    });
-  }
-
-  function carteEmail() {
-    var champEmail = h('input', { type: 'email', autocomplete: 'email', autocapitalize: 'none', spellcheck: 'false' });
-    var b = h('button', { type: 'button', class: 'r-btn' }, 'Changer mon adresse');
-    var carte = h('div', { class: 'r-carte' },
+    var nouvelle = h('input', { type: 'email', autocomplete: 'email', autocapitalize: 'none', spellcheck: 'false', required: true });
+    var mdpEmail = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+    var carteEmail = h('div', { class: 'r-carte' },
       h('h2', { class: 'r-section-titre u-mt0', text: 'Changer mon adresse e-mail' }),
-      h('p', { class: 'r-aide u-mb12', text: 'L’adresse avec laquelle tu te connectes. Ton mot de passe ne change pas. L’adresse n’est jamais publiée.' + (estChef() ? '' : ' Un rédacteur en chef devra valider le changement.') }),
-      h('div', { class: 'r-grille u-fin' }, champ('Nouvelle adresse e-mail', champEmail), h('div', null, b)));
-    b.addEventListener('click', function () {
-      var email = normaliserEmail(champEmail.value);
-      if (!EMAIL.test(email)) { toast('Adresse e-mail invalide.', true); return; }
-      occupe(b, changerEmail(email, function (m) { b.textContent = m; }).then(function (actif) {
-        champEmail.value = '';
-        toast(actif ? 'C’est enregistré ✔ Connecte-toi désormais avec ' + email + '.' : 'Demande envoyée ✔ Elle sera active après validation par un rédacteur en chef.');
-        if (actif) route();
-      }).catch(function (e) { toast(e.message, true); }));
-    });
-    return carte;
-  }
+      h('p', { class: 'r-aide u-mb12', text: 'L’adresse avec laquelle tu te connectes et reçois tes codes. Elle n’est jamais publiée.' }));
+    var formEmail = formulaireSimple(h('button', { type: 'submit', class: 'r-btn u-mt18' }, 'Changer mon adresse'), function () {
+      return api('changer-email', { email: normaliserEmail(nouvelle.value), actuel: mdpEmail.value }).then(function (r) {
+        var code = champCode();
+        carteEmail.replaceChild(formulaireSimple(h('button', { type: 'submit', class: 'r-btn u-mt18' }, 'Valider'), function () {
+          return api('confirmer-email', { defi: r.defi, code: code.value }).then(function (x) {
+            session.email = x.compte.email;
+            toast('C’est enregistré ✔ Connecte-toi désormais avec ' + session.email + '.');
+            route();
+          });
+        }, champ('Code reçu à la nouvelle adresse', code)), formEmail);
+        code.focus();
+      });
+    }, h('div', { class: 'r-grille' }, champ('Nouvelle adresse e-mail', nouvelle), champ('Mot de passe actuel', mdpEmail)));
+    carteEmail.appendChild(formEmail);
 
-  /* Compte créé avec un ancien identifiant : on le rattache à l'adresse e-mail. */
-  function bandeauEmail() {
-    var champEmail = h('input', { type: 'email', autocomplete: 'email', autocapitalize: 'none', spellcheck: 'false' });
-    var b = h('button', { type: 'button', class: 'r-btn' }, 'Enregistrer mon adresse');
-    var boite = h('div', { class: 'r-carte r-alerte-carte' },
-      h('h2', { class: 'r-section-titre u-mt0', text: 'Ton identifiant devient ton adresse e-mail' }),
-      h('p', { class: 'r-aide u-mb12', text: 'Indique l’adresse e-mail avec laquelle tu te connecteras désormais. Ton mot de passe ne change pas. L’adresse n’est jamais publiée.' }),
-      h('div', { class: 'r-grille u-fin' }, champ('Adresse e-mail', champEmail), h('div', null, b)));
-    b.addEventListener('click', function () {
-      var email = normaliserEmail(champEmail.value);
-      if (!EMAIL.test(email)) { toast('Adresse e-mail invalide.', true); return; }
-      if (!estChef()) { toast('Demande à un administrateur de recréer ton accès avec ton adresse e-mail.', true); return; }
-      var nouvelId;
-      occupe(b, idCompte(email).then(function (x) {
-        nouvelId = x;
-        return lireJSON(session.jetons.redacteur, CHEMIN_COMPTES);
-      }).then(function (cc) {
-        if (cc.comptes[nouvelId]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
-        if (!cc.comptes[session.compte]) throw new Error('Ton compte est introuvable.');
-        cc.comptes[nouvelId] = cc.comptes[session.compte];
-        delete cc.comptes[session.compte];
-        return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'identifiant de ' + session.nom + ' remplacé par son adresse e-mail', function (m) { b.textContent = m; });
-      }).then(function () {
-        session.compte = nouvelId;
-        session.ancienIdentifiant = false;
-        boite.remove();
-        toast('C’est enregistré ✔ Connecte-toi désormais avec ' + email + '.');
-      }).catch(function (e) { toast(e.message, true); }));
-    });
-    return boite;
+    var bPartout = h('button', { type: 'button', class: 'r-btn r-btn--rouge', onclick: function () {
+      confirmer('Déconnecter tous tes appareils ?', 'Il faudra te reconnecter partout, avec un code par e-mail.', 'Déconnecter', true).then(function (oui) {
+        if (oui) occupe(bPartout, api('deconnexion-partout').then(function () { deconnexion('Tous tes appareils sont déconnectés.', true); }).catch(function (e) { toast(e.message, true); }));
+      });
+    } }, 'Déconnecter tous mes appareils');
+
+    afficher(
+      h('h1', { class: 'r-titre-page', text: 'Mon compte' }),
+      h('p', { class: 'r-sous-titre', text: 'Tes informations de connexion.' }),
+      h('div', { class: 'r-carte' },
+        h('dl', { class: 'r-infos' },
+          h('dt', { text: 'Nom' }), h('dd', { text: session.nom }),
+          h('dt', { text: 'Rôle' }), h('dd', { text: ROLES[session.role] }),
+          h('dt', { text: 'Adresse de connexion' }), h('dd', { text: session.email }),
+          h('dt', { text: 'Page rédacteur' }), h('dd', null, membre ? h('a', { href: new URL('../' + session.auteur, location.href).href, target: '_blank', rel: 'noopener' }, membre.nom + ' sur agora-media.fr') : 'Aucune (tu ne signes pas d’articles)')),
+        h('div', { class: 'r-actions u-mt18' }, bPartout)),
+      h('div', { class: 'r-carte' }, h('h2', { class: 'r-section-titre u-mt0', text: 'Changer mon mot de passe' }), formMdp),
+      carteEmail);
   }
 
   /* Supprimer un article en cours (brouillon, en relecture, à corriger) : rien n'était en ligne. */
@@ -1047,10 +809,7 @@
           : '« ' + titre + ' » sera supprimé définitivement. Il n’a jamais été publié.',
         'Supprimer', true).then(function (oui) {
         if (!oui) return;
-        var j = session.jetons.redacteur;
-        occupe(bouton, (p.pr ? gh(j, 'PATCH', '/repos/' + DEPOT + '/pulls/' + p.pr.number, { state: 'closed' }) : Promise.resolve()).then(function () {
-          return gh(j, 'DELETE', '/repos/' + DEPOT + '/git/refs/heads/' + chemin(p.branche));
-        }).then(function () {
+        occupe(bouton, api('abandonner', { branche: p.branche }).then(function () {
           try { localStorage.removeItem(BROUILLON_LOCAL + session.compte + ':' + p.branche); } catch (e) { /* ignore */ }
           toast(dejaEnLigne ? 'Modifications abandonnées ✔' : 'Brouillon supprimé ✔');
           route();
@@ -1077,8 +836,8 @@
         if (cache.chemins && cache.chemins[page]) fichiers.push({ chemin: page, supprimer: true });
         var branche = 'redaction/supprimer-' + ascii(a.slug).slice(0, 60) + '-' + Date.now().toString(36);
         var message = 'Suppression : ' + titre;
-        occupe(bouton, commit(session.jetons.redacteur, branche, fichiers, message + '\n\nDemandé par ' + session.nom + '.').then(function () {
-          return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: message, head: branche, base: 'main', body: 'Suppression définitive demandée par **' + session.nom + '** via l’espace rédaction.' });
+        occupe(bouton, commit(branche, fichiers, message + '\n\nDemandé par ' + session.nom + '.').then(function () {
+          return proposer(branche, message);
         }).then(function (pr) {
           return publier({ type: 'visibilite', pr: pr, branche: branche }, function (m) { bouton.textContent = m; });
         }).then(function () {
@@ -1108,8 +867,8 @@
       d.publie = dep;
       var branche = 'redaction/' + (dep ? 'republier-' : 'depublier-') + ascii(slug).slice(0, 60) + '-' + Date.now().toString(36);
       var message = (dep ? 'Republication : ' : 'Dépublication : ') + titre;
-      occupe(bouton, commit(session.jetons.redacteur, branche, [{ chemin: '_contenu/articles/' + slug + '.json', contenu: JSON.stringify(d, null, 1) + '\n' }], message + '\n\nDemandé par ' + session.nom + '.').then(function () {
-        return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: message, head: branche, base: 'main', body: 'Demandé par **' + session.nom + '** via l’espace rédaction.' });
+      occupe(bouton, commit(branche, [{ chemin: '_contenu/articles/' + slug + '.json', contenu: JSON.stringify(d, null, 1) + '\n' }], message + '\n\nDemandé par ' + session.nom + '.').then(function () {
+        return proposer(branche, message);
       }).then(function (pr) {
         return publier({ type: 'visibilite', pr: pr, branche: branche }, function (m) { bouton.textContent = m; });
       }).then(function () {
@@ -1309,18 +1068,13 @@
         ajouter(err, h('p', { class: 'r-erreur', text: 'Un article porte déjà ce titre. Modifie légèrement le titre.' }));
         return;
       }
-      var j = session.jetons.redacteur;
       var branche = ctx.branche || ('redaction/' + ascii(r.slug).slice(0, 70) + '-' + Date.now().toString(36));
       var fichiers = [{ chemin: '_contenu/articles/' + r.slug + '.json', contenu: JSON.stringify(r.donnees, null, 1) + '\n' }];
       if (imageNouvelle) fichiers.push({ chemin: r.donnees.image, base64: imageNouvelle.base64 });
       var titreTxt = texteBrut(r.donnees.titre);
-      occupe(bouton, commit(j, branche, fichiers, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt + '\n\nProposé par ' + session.nom + ' via l’espace rédaction.').then(function () {
+      occupe(bouton, commit(branche, fichiers, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt + '\n\nProposé par ' + session.nom + ' via l’espace rédaction.').then(function () {
         if (!versRelecture || ctx.pr) return null;
-        return gh(j, 'POST', '/repos/' + DEPOT + '/pulls', {
-          title: (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt,
-          head: branche, base: 'main',
-          body: 'Proposé par **' + session.nom + '** via l’espace rédaction.\n\nRubrique : ' + RUBRIQUES[r.donnees.rubrique] + '\nRédaction : ' + nomsAuteurs(r.donnees.auteurs)
-        });
+        return proposer(branche, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt);
       }).then(function () {
         modifie = false;
         clearTimeout(minuteur);
@@ -1409,31 +1163,9 @@
     }).catch(erreurVue);
   }
 
-  function attendreVerification(sha, surEtape) {
-    var j = session.jetons.redacteur, debut = Date.now();
-    return new Promise(function (ok, ko) {
-      (function tour() {
-        gh(j, 'GET', '/repos/' + DEPOT + '/commits/' + sha + '/check-runs').then(function (r) {
-          var c = (r.check_runs || []).filter(function (x) { return x.name === 'Vérifier et générer'; })[0];
-          if (c && c.status === 'completed') {
-            if (c.conclusion === 'success') return ok();
-            return ko(new Error('La vérification automatique a échoué : l’article contient une erreur. Détails sur GitHub (onglet Actions).'));
-          }
-          if (Date.now() - debut > 6 * 60 * 1000) return ko(new Error('La vérification prend trop de temps. Réessaie dans quelques minutes.'));
-          surEtape(c ? 'Vérification automatique en cours…' : 'Démarrage de la vérification…');
-          setTimeout(tour, 5000);
-        }).catch(ko);
-      })();
-    });
-  }
-
-  /* Valide et publie une pull request : horodatage (articles), vérification, approbation, fusion.
-     On s'appuie toujours sur la position exacte de la branche (l'API des pull requests peut avoir
-     quelques secondes de retard), et on retente la fusion si GitHub n'est pas encore prêt. */
-  function attendre(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
-
+  /* Publie une proposition : horodatage (articles), puis le serveur vérifie les fichiers modifiés,
+     attend le contrôle automatique de GitHub, valide et met en ligne. */
   function publier(p, surEtape) {
-    var jr = session.jetons.redacteur, jc = session.jetons.chef;
     var etape;
     if (p.type === 'article') {
       var a = JSON.parse(JSON.stringify(p.article));
@@ -1447,34 +1179,21 @@
         else delete a.maj_affichee;
       }
       surEtape('Horodatage de la publication…');
-      etape = commit(jr, p.branche, [{ chemin: '_contenu/articles/' + slug + '.json', contenu: JSON.stringify(a, null, 1) + '\n' }],
+      etape = commit(p.branche, [{ chemin: '_contenu/articles/' + slug + '.json', contenu: JSON.stringify(a, null, 1) + '\n' }],
         'Publication validée par ' + session.nom);
     } else {
-      etape = gh(jr, 'GET', '/repos/' + DEPOT + '/git/ref/heads/' + chemin(p.branche)).then(function (r) { return r.object.sha; });
+      etape = lire('/git/ref/heads/' + chemin(p.branche)).then(function (r) { return r.object.sha; });
     }
-    var sha;
-    return etape.then(function (s) {
-      sha = s;
-      return attendreVerification(sha, surEtape);
-    }).then(function () {
-      surEtape('Validation…');
-      return gh(jc, 'POST', '/repos/' + DEPOT + '/pulls/' + p.pr.number + '/reviews', { event: 'APPROVE', commit_id: sha, body: 'Validé par ' + session.nom + ' via l’espace rédaction.' });
-    }).then(function () {
-      surEtape('Mise en ligne…');
-      var essai = 0;
-      return (function fusionner() {
-        essai++;
-        return gh(jc, 'PUT', '/repos/' + DEPOT + '/pulls/' + p.pr.number + '/merge', { merge_method: 'squash', sha: sha, commit_title: p.pr.title + ' (#' + p.pr.number + ')' }).catch(function (e) {
-          /* 405 : GitHub n'a pas encore pris en compte la validation ou la vérification ; 409 : fiche pas encore à jour */
-          if ((e.status === 405 || e.status === 409) && essai < 8) {
-            surEtape('Mise en ligne… (GitHub finalise, essai ' + (essai + 1) + ')');
-            return attendre(4000).then(fusionner);
-          }
-          throw e;
+    var debut = Date.now();
+    return etape.then(function (sha) {
+      return (function tour() {
+        return api('publier', { numero: p.pr.number, sha: sha }).then(function (r) {
+          if (r.etat === 'publie') return null;
+          if (Date.now() - debut > 6 * 60 * 1000) throw new Error('La vérification prend trop de temps. Réessaie dans quelques minutes.');
+          surEtape(r.etat === 'finalisation' ? 'Mise en ligne…' : 'Vérification automatique en cours…');
+          return new Promise(function (ok) { setTimeout(ok, 5000); }).then(tour);
         });
       })();
-    }).then(function () {
-      return gh(jr, 'DELETE', '/repos/' + DEPOT + '/git/refs/heads/' + chemin(p.branche)).catch(function () { return null; });
     });
   }
 
@@ -1499,7 +1218,7 @@
       var remarque = h('textarea', { rows: '3', placeholder: 'Ce qui doit être corrigé…' });
       var bCorriger = h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () {
         if (!remarque.value.trim()) { toast('Écris la remarque pour le rédacteur.', true); remarque.focus(); return; }
-        occupe(bCorriger, gh(session.jetons.chef, 'POST', '/repos/' + DEPOT + '/pulls/' + p.pr.number + '/reviews', { event: 'REQUEST_CHANGES', body: remarque.value.trim() }).then(function () {
+        occupe(bCorriger, api('corrections', { numero: p.pr.number, remarque: remarque.value.trim() }).then(function () {
           toast('Remarque envoyée au rédacteur ✔');
           location.hash = '#/relecture';
         }).catch(function (e) { toast(e.message, true); }));
@@ -1507,9 +1226,7 @@
       var bRefuser = h('button', { type: 'button', class: 'r-btn r-btn--rouge', onclick: function () {
         confirmer('Refuser cette proposition ?', 'Elle sera supprimée définitivement.', 'Refuser', true).then(function (oui) { if (oui) go(); });
         function go() {
-        occupe(bRefuser, gh(session.jetons.redacteur, 'PATCH', '/repos/' + DEPOT + '/pulls/' + p.pr.number, { state: 'closed' }).then(function () {
-          return gh(session.jetons.redacteur, 'DELETE', '/repos/' + DEPOT + '/git/refs/heads/' + chemin(p.branche));
-        }).then(function () { toast('Proposition refusée.'); location.hash = '#/relecture'; }).catch(function (e) { toast(e.message, true); }));
+        occupe(bRefuser, api('abandonner', { branche: p.branche }).then(function () { toast('Proposition refusée.'); location.hash = '#/relecture'; }).catch(function (e) { toast(e.message, true); }));
         }
       } }, 'Refuser');
 
@@ -1520,33 +1237,14 @@
         /* l'image d'une proposition n'est pas encore sur le site : on la lit sur la branche */
         var img = Promise.resolve(null);
         if (a.image && !r[1].some(function (x) { return x.image === a.image; })) {
-          img = gh(session.jetons.redacteur, 'GET', '/repos/' + DEPOT + '/contents/' + chemin(a.image) + '?ref=' + encodeURIComponent(p.branche)).then(function (f) {
+          img = lire('/contents/' + chemin(a.image) + '?ref=' + encodeURIComponent(p.branche)).then(function (f) {
             return 'data:image/jpeg;base64,' + f.content.replace(/\n/g, '');
           }).catch(function () { return null; });
         }
         img.then(function (u) { cadre.srcdoc = rendreArticle(a, r[2], u); });
         contenu = cadre;
       } else {
-        contenu = h('div', { class: 'r-carte' }, h('p', { class: 'r-chargement', text: 'Analyse des changements…' }));
-        Promise.all([lireJSON(session.jetons.redacteur, CHEMIN_COMPTES), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES, p.branche).catch(function () { return null; })]).then(function (v) {
-          var avant = v[0].comptes, apres = v[1] ? v[1].comptes : avant, lignes = [];
-          Object.keys(apres).forEach(function (k) {
-            var a = avant[k], b = apres[k];
-            if (!a) lignes.push('Nouvel accès : ' + b.nom + ' (' + ROLES[b.role] + ')');
-            else {
-              if (a.coffre !== b.coffre) lignes.push('Nouveau mot de passe : ' + b.nom);
-              if (a.role !== b.role) lignes.push('Rôle modifié : ' + b.nom + ' → ' + ROLES[b.role]);
-            }
-          });
-          Object.keys(avant).forEach(function (k) {
-            if (!apres[k]) {
-              var deplace = Object.keys(apres).some(function (x) { return !avant[x] && apres[x].coffre === avant[k].coffre; });
-              lignes.push(deplace ? 'Identifiant remplacé par une adresse e-mail : ' + avant[k].nom : 'Accès supprimé : ' + avant[k].nom);
-            }
-          });
-          vider(contenu).appendChild(h('div', null, h('p', { class: 'u-mb12' }, h('strong', { text: 'Ce que cette demande change :' })),
-            h('ul', null, (lignes.length ? lignes : ['Aucun changement d’accès (fichiers d’équipe uniquement).']).map(function (l) { return h('li', { text: l }); }))));
-        });
+        contenu = h('div', { class: 'r-carte' }, h('p', { text: 'Cette demande ne concerne pas un article.' }));
       }
       afficher(
         h('a', { href: '#/relecture', class: 'r-aide' }, '← À relire'),
@@ -1569,8 +1267,8 @@
   function enregistrerEquipe(fichiers, message, surEtape) {
     var branche = 'redaction/equipe-' + Date.now().toString(36);
     surEtape('Enregistrement…');
-    return commit(session.jetons.redacteur, branche, fichiers, message).then(function () {
-      return gh(session.jetons.redacteur, 'POST', '/repos/' + DEPOT + '/pulls', { title: 'Équipe : ' + message, head: branche, base: 'main', body: 'Modification faite par ' + session.nom + ' via l’espace rédaction.' });
+    return commit(branche, fichiers, message).then(function () {
+      return proposer(branche, 'Équipe : ' + message);
     }).then(function (pr) {
       return publier({ type: 'equipe', pr: pr, branche: branche }, surEtape);
     });
@@ -1579,28 +1277,9 @@
   function vueEquipe() {
     if (!estAdmin()) { location.hash = '#/'; return; }
     afficher(h('p', { class: 'r-chargement', text: 'Chargement de l’équipe…' }));
-    Promise.all([lireJSON(session.jetons.redacteur, CHEMIN_COMPTES), chargerEquipe(true)]).then(function (r) {
-      var comptes = r[0], equipe = r[1];
+    Promise.all([api('equipe'), chargerEquipe(true)]).then(function (r) {
+      var comptes = r[0].comptes, journal = r[0].journal, equipe = r[1];
       var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
-      var zoneSecret = h('div');
-
-      function montrerSecret(nom, email, mdp) {
-        vider(zoneSecret).appendChild(h('div', { class: 'r-carte' },
-          h('h2', { class: 'r-section-titre u-mt0', text: 'Accès de ' + nom }),
-          h('div', { class: 'r-alerte' }, 'Voici son mot de passe provisoire : il ne sera plus jamais affiché. Transmets-le à ' + nom + ' par un message privé (pas dans un groupe). À sa première connexion, il lui sera proposé de choisir son propre mot de passe.'),
-          h('p', { class: 'u-mt14' }, 'Adresse : ', h('strong', { text: new URL('./', location.href).href })),
-          h('p', null, 'Adresse e-mail : ', h('strong', { text: email })),
-          h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier'))));
-        zoneSecret.scrollIntoView({ behavior: 'smooth' });
-      }
-
-      function clesPourRole(role) {
-        var c = { redacteur: session.clesEquipe.redacteur };
-        if (role !== 'redacteur') c.chef = session.clesEquipe.chef;
-        return c;
-      }
-
-      /* -- ajout d'un membre */
       var nom = h('input', { type: 'text', maxlength: '80' });
       var ident = h('input', { type: 'email', maxlength: '120', autocapitalize: 'none', spellcheck: 'false', autocomplete: 'off' });
       var role = h('select', null, Object.keys(ROLES).map(function (k) { return h('option', { value: k }, ROLES[k]); }));
@@ -1609,234 +1288,64 @@
       var linkedin = h('input', { type: 'url', placeholder: 'https://www.linkedin.com/in/…' });
       var auteurExistant = h('select', null, h('option', { value: '' }, 'Nouveau rédacteur (crée sa page)'),
         Object.keys(equipe).map(function (s) { return h('option', { value: s }, equipe[s].nom); }));
-      var bAjouter = h('button', { type: 'button', class: 'r-btn' }, 'Créer le compte');
+      var bAjouter = h('button', { type: 'button', class: 'r-btn' }, 'Créer l’accès');
       bAjouter.addEventListener('click', function () {
-        var n = nom.value.trim(), email = normaliserEmail(ident.value), id;
+        var n = nom.value.trim(), email = normaliserEmail(ident.value);
         if (!n || !EMAIL.test(email)) { toast('Indique un nom et une adresse e-mail valide.', true); return; }
+        if (comptes.some(function (c) { return c.email === email; })) { toast('Un accès existe déjà pour cette adresse e-mail.', true); return; }
         var li = linkedin.value.trim();
         if (li && !/^https:\/\/([a-z]+\.)?linkedin\.com\//.test(li)) { toast('Le lien LinkedIn doit commencer par https://www.linkedin.com/', true); return; }
-        var mdp = genererMotDePasse();
-        var fichiers = [];
-        var auteur = null;
-        var eq = JSON.parse(JSON.stringify(equipe));
-        if (signe.checked) {
-          auteur = auteurExistant.value || slugPersonne(n);
-          if (!auteurExistant.value) {
-            if (eq[auteur]) { toast('Un rédacteur porte déjà ce nom : choisis-le dans la liste.', true); return; }
-            eq[auteur] = { nom: n, role: poste.value.trim() || 'Rédacteur', linkedin: li || null };
-            fichiers.push({ chemin: '_contenu/equipe.json', contenu: JSON.stringify(eq, null, 1) + '\n' });
-          }
-        }
-        var entree;
-        occupe(bAjouter, Promise.all([fabriquerCoffre(mdp, clesPourRole(role.value)), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES), chargerEquipe(true), idCompte(email)]).then(function (r) {
-          var c = r[1];
-          id = r[3];
-          if (c.comptes[id]) throw new Error('Un accès existe déjà pour cette adresse e-mail.');
-          entree = Object.assign({ nom: n, role: role.value, auteur: auteur, cree: maintenant(), provisoire: true }, r[0]);
-          c.comptes[id] = entree;
-          fichiers = fichiers.filter(function (f) { return f.chemin !== '_contenu/equipe.json'; });
-          if (auteur && !auteurExistant.value) {
-            var eqFrais = r[2];
-            eqFrais[auteur] = eq[auteur];
-            fichiers.push({ chemin: '_contenu/equipe.json', contenu: JSON.stringify(eqFrais, null, 1) + '\n' });
-          }
-          fichiers.push({ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(c, null, 1) + '\n' });
-          return enregistrerEquipe(fichiers, 'ajout de ' + n, function (m) { etat.textContent = m; });
+        var auteur = signe.checked ? (auteurExistant.value || slugPersonne(n)) : '';
+        var nouveau = auteur && !auteurExistant.value;
+        if (nouveau && equipe[auteur]) { toast('Un rédacteur porte déjà ce nom : choisis-le dans la liste.', true); return; }
+        occupe(bAjouter, (nouveau ? chargerEquipe(true).then(function (eq) {
+          eq[auteur] = { nom: n, role: poste.value.trim() || 'Rédacteur', linkedin: li || null };
+          return enregistrerEquipe([{ chemin: '_contenu/equipe.json', contenu: JSON.stringify(eq, null, 1) + '\n' }], 'ajout de ' + n, function (m) { etat.textContent = m; });
+        }) : Promise.resolve()).then(function () {
+          return api('equipe-ajouter', { nom: n, email: email, role: role.value, auteur: auteur });
         }).then(function () {
-          etat.textContent = '';
-          comptes.comptes[id] = entree;
-          if (eq[auteur] && !equipe[auteur]) {
-            equipe[auteur] = eq[auteur];
-            auteurExistant.appendChild(h('option', { value: auteur }, eq[auteur].nom));
-          }
-          nom.value = ''; ident.value = ''; linkedin.value = ''; auteurExistant.value = ''; role.value = 'redacteur'; signe.checked = true;
-          montrerSecret(n, email, mdp);
-          toast('Compte créé ✔');
-        }).catch(function (e) { etat.textContent = ''; toast(e.message, true); }));
+          toast('Accès créé ✔ Un e-mail d’invitation vient d’être envoyé à ' + n + '.');
+          route();
+        }).catch(function (e) { etat.textContent = ''; cache.equipe = null; toast(e.message, true); }));
       });
 
-      /* -- liste des comptes */
-      function actionCompte(id, quoi, bouton) {
-        var c = comptes.comptes[id];
-        if (quoi === 'supprimer') {
-          if (id === session.compte) { toast('Tu ne peux pas supprimer ton propre compte.', true); return; }
-          confirmer('Supprimer l’accès de ' + c.nom + ' ?', 'Ses articles restent en ligne.', 'Supprimer', true).then(function (oui) { if (!oui) return;
-          occupe(bouton, lireJSON(session.jetons.redacteur, CHEMIN_COMPTES).then(function (cc) {
-            delete cc.comptes[id];
-            return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'retrait de ' + c.nom, function (m) { etat.textContent = m; });
-          }).then(function () { toast('Accès supprimé ✔'); route(); }).catch(function (e) { toast(e.message, true); }));
+      function boutonsCompte(c) {
+        if (c.id === session.compte) return null;
+        var choix = h('select', { 'aria-label': 'Rôle de ' + c.nom }, Object.keys(ROLES).map(function (k) { return h('option', { value: k, selected: k === c.role }, ROLES[k]); }));
+        choix.addEventListener('change', function () {
+          confirmer('Changer le rôle de ' + c.nom + ' ?', 'Nouveau rôle : ' + ROLES[choix.value] + '.', 'Changer').then(function (oui) {
+            if (!oui) { choix.value = c.role; return; }
+            api('equipe-role', { id: c.id, role: choix.value }).then(function () { toast('Rôle changé ✔'); route(); }).catch(function (e) { choix.value = c.role; toast(e.message, true); });
           });
-        } else {
-          confirmer('Nouveau mot de passe pour ' + c.nom + ' ?', 'L’ancien ne fonctionnera plus.', 'Générer').then(function (oui) { if (!oui) return;
-          var mdp = genererMotDePasse();
-          occupe(bouton, Promise.all([fabriquerCoffre(mdp, clesPourRole(c.role)), lireJSON(session.jetons.redacteur, CHEMIN_COMPTES)]).then(function (r) {
-            var cc = r[1];
-            if (!cc.comptes[id]) throw new Error('Ce compte n’existe plus.');
-            Object.assign(cc.comptes[id], r[0], { provisoire: true });
-            comptes.comptes[id] = cc.comptes[id];
-            return enregistrerEquipe([{ chemin: CHEMIN_COMPTES, contenu: JSON.stringify(cc, null, 1) + '\n' }], 'nouveau mot de passe pour ' + c.nom, function (m) { etat.textContent = m; });
-          }).then(function () { montrerSecret(c.nom, 'celle avec laquelle ' + c.nom + ' se connecte déjà', mdp); toast('Nouveau mot de passe créé ✔'); }).catch(function (e) { toast(e.message, true); }));
+        });
+        var b = h('button', { type: 'button', class: 'r-btn r-btn--rouge' }, 'Supprimer');
+        b.addEventListener('click', function () {
+          confirmer('Supprimer l’accès de ' + c.nom + ' ?', 'L’accès est coupé immédiatement. Ses articles restent en ligne.', 'Supprimer', true).then(function (oui) {
+            if (oui) occupe(b, api('equipe-supprimer', { id: c.id }).then(function () { toast('Accès supprimé ✔'); route(); }).catch(function (e) { toast(e.message, true); }));
           });
-        }
+        });
+        return [h('div', { class: 'r-champ' }, choix), b];
       }
-
-      /* -- remplacement des clés GitHub (expiration ou fuite) */
-      var nouveauRobot = champCle('ghp_… (laisser vide pour ne pas changer)');
-      var nouveauChef = champCle('github_pat_… (laisser vide pour ne pas changer)');
-      var bCles = h('button', { type: 'button', class: 'r-btn r-btn--clair' }, 'Remplacer les clés');
-      bCles.addEventListener('click', function () {
-        var jr = nouveauRobot.value.trim(), jc = nouveauChef.value.trim();
-        if (!jr && !jc) { toast('Colle au moins une nouvelle clé.', true); return; }
-        occupe(bCles, verifierJetons(jr || session.jetons.redacteur, jc || session.jetons.chef).then(function () {
-          return Promise.all(['redacteur', 'chef'].map(function (r) {
-            return cleBrute(deb64(session.clesEquipe[r])).then(function (k) { return chiffrer(k, r === 'redacteur' ? (jr || session.jetons.redacteur) : (jc || session.jetons.chef)); });
-          }));
-        }).then(function (boites) {
-          var cles = { redacteur: boites[0], chef: boites[1] };
-          return enregistrerEquipe([{ chemin: CHEMIN_CLES, contenu: JSON.stringify(cles, null, 1) + '\n' }], 'remplacement des clés GitHub', function (m) { etat.textContent = m; });
-        }).then(function () {
-          nouveauRobot.value = ''; nouveauChef.value = '';
-          toast('Clés remplacées ✔ Reconnecte-toi.');
-          setTimeout(function () { deconnexion('Clés remplacées : reconnecte-toi.'); }, 1500);
-        }).catch(function (e) { toast(e.message, true); }));
-      });
 
       afficher(
         h('h1', { class: 'r-titre-page', text: 'Équipe' }),
-        h('p', { class: 'r-sous-titre', text: 'Crée les accès des rédacteurs. Chaque changement est enregistré dans l’historique GitHub.' }),
-        zoneSecret,
+        h('p', { class: 'r-sous-titre', text: 'Crée les accès des rédacteurs. Chacun choisit lui-même son mot de passe.' }),
         h('h2', { class: 'r-section-titre', text: 'Accès existants' }),
-        h('div', { class: 'r-liste' }, Object.keys(comptes.comptes).sort().map(function (id) {
-          var c = comptes.comptes[id];
-          var b1 = h('button', { type: 'button', class: 'r-btn r-btn--clair' }, 'Nouveau mot de passe');
-          var b2 = h('button', { type: 'button', class: 'r-btn r-btn--rouge' }, 'Supprimer');
-          b1.addEventListener('click', function () { actionCompte(id, 'mdp', b1); });
-          b2.addEventListener('click', function () { actionCompte(id, 'supprimer', b2); });
-          return ligne(null, c.nom, ROLES[c.role] + (c.auteur ? ' · signe ses articles' : ''), null, id === session.compte ? [b1] : [b1, b2]);
+        h('div', { class: 'r-liste' }, comptes.map(function (c) {
+          return ligne(null, c.nom, ROLES[c.role] + ' · ' + c.email + ' · ' + (c.vu ? 'vu le ' + dateFr(new Date(c.vu * 1000).toISOString()) : 'jamais connecté·e'), null, boutonsCompte(c));
         })),
         h('div', { class: 'r-carte u-mt32' },
           h('h2', { class: 'r-section-titre u-mt0', text: 'Ajouter un membre' }),
+          h('p', { class: 'r-aide u-mb12', text: 'La personne reçoit un e-mail qui lui explique comment choisir son mot de passe.' }),
           h('div', { class: 'r-grille' }, champ('Nom complet', nom), champ('Adresse e-mail (sert d’identifiant, jamais publiée)', ident), champ('Rôle', role),
             h('label', { class: 'r-case u-bas' }, signe, 'Signe des articles')),
           h('div', { class: 'r-grille r-grille--3 u-mt18' }, champ('Rédacteur', auteurExistant, 'Choisis son nom s’il a déjà des articles sur le site.'), champ('Poste affiché', poste), champ('LinkedIn (facultatif)', linkedin)),
           h('div', { class: 'r-actions u-mt18' }, bAjouter, etat)),
-        h('div', { class: 'r-carte' },
-          h('h2', { class: 'r-section-titre u-mt0', text: 'Clés GitHub' }),
-          h('p', { class: 'r-aide u-mb12', text: 'À faire quand une clé expire ou en cas de doute. Les mots de passe de l’équipe restent valables.' }),
-          h('div', { class: 'r-grille' }, champ('Nouvelle clé du compte robot', nouveauRobot), champ('Nouvelle clé de ton compte', nouveauChef)),
-          h('div', { class: 'r-actions u-mt18' }, bCles)));
+        h('h2', { class: 'r-section-titre', text: 'Dernières actions' }),
+        h('div', { class: 'r-carte' }, h('ul', null, journal.map(function (j) {
+          return h('li', { class: 'r-aide', text: new Date(j.quand * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + (j.nom || '') + ' · ' + j.action + (j.detail ? ' · ' + j.detail : '') });
+        }))));
     }).catch(erreurVue);
-  }
-
-  /* ================================================================ installation (une seule fois) */
-
-  /* Champ pour coller une clé GitHub : masqué à l'écran mais PAS de type « mot de passe »,
-     pour que le navigateur ne propose jamais de l'enregistrer comme mot de passe. */
-  function champCle(exemple) {
-    return h('input', { type: 'text', class: 'r-masque', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
-      'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other', placeholder: exemple });
-  }
-
-  function verifierJetons(jr, jc) {
-    return Promise.all([gh(jr, 'GET', '/user'), gh(jc, 'GET', '/user'), gh(jr, 'GET', '/repos/' + DEPOT), gh(jc, 'GET', '/repos/' + DEPOT)]).then(function (r) {
-      if (r[0].login === r[1].login) throw new Error('Les deux clés viennent du même compte GitHub (' + r[0].login + ') : il faut la clé du robot ET celle de ton compte.');
-      if (!r[2].permissions || !r[2].permissions.push) throw new Error('Le compte robot (' + r[0].login + ') n’a pas accès en écriture au dépôt : vérifie qu’il a accepté l’invitation.');
-      if (!r[3].permissions || !r[3].permissions.push) throw new Error('La clé de ton compte n’a pas l’accès en écriture au dépôt.');
-      return { robot: r[0].login, chef: r[1].login };
-    });
-  }
-
-  function vueInstallation() {
-    document.getElementById('nav').hidden = true;
-    afficher(h('p', { class: 'r-chargement', text: 'Vérification…' }));
-    lirePublic(CHEMIN_COMPTES).then(function () {
-      location.hash = '#/'; vueConnexion('L’espace rédaction est déjà installé.');
-    }, function (e) {
-      if (e.status !== 404) return erreurVue(e);
-      var jr = champCle('ghp_…');
-      var jc = champCle('github_pat_…');
-      var nom = h('input', { type: 'text', value: 'Ethan Ryckebusch', autocomplete: 'off' });
-      var ident = h('input', { type: 'email', autocapitalize: 'none', autocomplete: 'off' });
-      var err = h('p', { class: 'r-erreur', role: 'alert' });
-      var etat = h('p', { class: 'r-aide' });
-      var zone = h('div');
-      var b = h('button', { type: 'button', class: 'r-btn' }, 'Continuer');
-      var robot, chef, email, mdp;
-
-      /* 1. vérification des clés, puis affichage du mot de passe à enregistrer */
-      b.addEventListener('click', function () {
-        err.textContent = '';
-        robot = jr.value.trim(); chef = jc.value.trim(); email = normaliserEmail(ident.value);
-        if (!robot || !chef || !nom.value.trim() || !EMAIL.test(email)) { err.textContent = 'Remplis tous les champs (avec une adresse e-mail valide).'; return; }
-        occupe(b, verifierJetons(robot, chef).then(function (logins) {
-          mdp = genererMotDePasse();
-          form.hidden = true;
-          etape2(logins);
-        }).catch(function (e) { err.textContent = e.message; }));
-      });
-
-      /* 2. l'utilisateur recolle son mot de passe depuis son gestionnaire : on n'installe que s'il est juste */
-      function etape2(logins) {
-        var confirmation = h('input', { type: 'password', name: 'password', autocomplete: 'new-password' });
-        var courriel = h('input', { type: 'email', name: 'username', autocomplete: 'username', value: email, readonly: true });
-        var err2 = h('p', { class: 'r-erreur', role: 'alert' });
-        var etat2 = h('p', { class: 'r-aide', 'aria-live': 'polite' });
-        var b2 = h('button', { type: 'submit', class: 'r-btn' }, 'Confirmer et installer');
-        var form2 = h('form', { onsubmit: function (e) {
-          e.preventDefault();
-          err2.textContent = '';
-          if (normaliserMotDePasse(confirmation.value) !== mdp) {
-            err2.textContent = 'Ce n’est pas le bon mot de passe. Vérifie ce que ton gestionnaire a enregistré, puis recolle-le ici.';
-            return;
-          }
-          var kr = aleatoire(32), kc = aleatoire(32), id;
-          occupe(b2, idCompte(email).then(function (x) {
-            id = x;
-            etat2.textContent = 'Chiffrement…';
-            return Promise.all([
-              cleBrute(kr).then(function (k) { return chiffrer(k, robot); }),
-              cleBrute(kc).then(function (k) { return chiffrer(k, chef); }),
-              fabriquerCoffre(mdp, { redacteur: b64(kr), chef: b64(kc) })
-            ]);
-          }).then(function (r) {
-            var comptes = { version: 1, comptes: {} };
-            comptes.comptes[id] = Object.assign({ nom: nom.value.trim(), role: 'admin', auteur: null, cree: maintenant() }, r[2]);
-            etat2.textContent = 'Enregistrement sur GitHub…';
-            return commit(chef, 'main', [
-              { chemin: CHEMIN_COMPTES, contenu: JSON.stringify(comptes, null, 1) + '\n' },
-              { chemin: CHEMIN_CLES, contenu: JSON.stringify({ redacteur: r[0], chef: r[1] }, null, 1) + '\n' }
-            ], 'Installation de l’espace rédaction');
-          }).then(function () {
-            robot = chef = mdp = null; jr.value = ''; jc.value = '';
-            vider(zone).appendChild(h('div', { class: 'r-carte' },
-              h('h2', { class: 'r-section-titre u-mt0', text: 'C’est installé ✔' }),
-              h('p', null, 'Tu peux te connecter avec ', h('strong', { text: email }), ' et le mot de passe que tu viens d’enregistrer. Patiente une minute avant ta première connexion, le temps que GitHub prenne en compte l’installation.'),
-              h('a', { class: 'r-btn u-mt18', href: '#/' }, 'Aller à la connexion')));
-          }).catch(function (e) { etat2.textContent = ''; err2.textContent = e.message; }));
-        } },
-          courriel,
-          h('div', { class: 'r-secret' }, h('code', { class: 'r-secret__mdp', text: mdp }), h('button', { type: 'button', class: 'r-btn r-btn--ghost', onclick: function () { navigator.clipboard.writeText(mdp).then(function () { toast('Mot de passe copié.'); }); } }, 'Copier')),
-          h('ol', { class: 'r-etapes' },
-            h('li', null, 'Clique sur « Copier » et enregistre ce mot de passe dans ton gestionnaire de mots de passe, avec ton adresse ', h('strong', { text: email }), '.'),
-            h('li', null, 'Ensuite, colle-le ci-dessous depuis ton gestionnaire (pas depuis cette page) pour vérifier qu’il est bien enregistré.')),
-          champ('Ton mot de passe', confirmation), err2, h('div', { class: 'r-actions u-mt18' }, b2, etat2));
-        courriel.hidden = true;
-        vider(zone).appendChild(h('div', { class: 'r-carte' },
-          h('h2', { class: 'r-section-titre u-mt0', text: 'Ton mot de passe' }),
-          h('p', { class: 'r-aide u-mb12', text: 'Clés vérifiées (robot : ' + logins.robot + ', validation : ' + logins.chef + '). Ce mot de passe ne sera plus jamais affiché.' }),
-          form2));
-      }
-
-      var form = h('div', { class: 'r-carte' },
-        h('h1', { class: 'r-titre-page', text: 'Installation' }),
-        h('p', { class: 'r-sous-titre', text: 'À faire une seule fois. Les clés sont vérifiées puis chiffrées dans ton navigateur : elles ne transitent par aucun autre service que GitHub.' }),
-        h('div', { class: 'r-grille' },
-          champ('Clé du compte robot', jr, 'Clé « classic » avec la permission public_repo.'),
-          champ('Clé de ton compte GitHub', jc, 'Clé « fine-grained » limitée au dépôt agora-media.'),
-          champ('Ton nom', nom), champ('Ton adresse e-mail (ton identifiant)', ident)),
-        err, h('div', { class: 'r-actions u-mt18' }, b, etat));
-      afficher(form, zone);
-    });
   }
 
   /* ================================================================ routes */
@@ -1845,8 +1354,7 @@
     /* une boîte de dialogue restée ouverte ne doit pas survivre à un changement d'écran */
     document.querySelectorAll('dialog.r-dialogue[open]').forEach(function (d) { d.dispatchEvent(new Event('cancel')); });
     var hash = location.hash.replace(/^#\/?/, '');
-    if (hash === 'installation') return vueInstallation();
-    if (!session) return vueConnexion();
+    if (!session) return hash === 'mot-de-passe-oublie' ? vueOubli() : vueConnexion();
     var nav = document.getElementById('nav');
     nav.hidden = false;
     nav.querySelectorAll('[data-role]').forEach(function (a) {
@@ -1856,8 +1364,7 @@
     nav.querySelectorAll('a').forEach(function (a) { a.removeAttribute('aria-current'); if (a.getAttribute('href') === '#/' + hash.split('/')[0] || (hash === '' && a.getAttribute('href') === '#/')) a.setAttribute('aria-current', 'page'); });
     window.onbeforeunload = null;
     var p = hash.split('/');
-    if (p[0] === 'compte' || p[0] === 'mot-de-passe') return vueMotDePasse(false);
-    if (session.provisoire && !session.reporte) return vueMotDePasse(true);
+    if (p[0] === 'compte') return vueCompte();
     if (p[0] === 'nouveau') return vueEditer(null);
     if (p[0] === 'editer') return vueEditer(p.slice(1).join('/'));
     if (p[0] === 'relecture') return vueRelecture();
@@ -1882,5 +1389,6 @@
     hashPrecedent = location.hash;
     route();
   });
-  route();
+  /* déjà connecté sur cet appareil ? */
+  api('moi').then(function (r) { return r.compte ? entrer(r) : route(); }).catch(function () { route(); });
 })();

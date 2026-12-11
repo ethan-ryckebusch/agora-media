@@ -64,10 +64,24 @@ def esc(s):
 
 # ---------------------------------------------------------- nettoyage HTML
 
+def lien_sur(nom, valeur):
+    """Adresse autorisée ? Jugée comme le ferait un navigateur, qui ignore espaces et
+    caractères invisibles (« java<tab>script: » est compris comme « javascript: »)."""
+    v = re.sub(r"[\x00-\x20\x7f-\xa0\u200b-\u200f\u2028-\u202f\ufeff]", "", html.unescape(valeur)).lower()
+    if nom == "src":
+        return bool(re.match(r"^(https://|\.\./assets/img/|/assets/img/)", v))
+    if v.startswith(("https://", "http://", "mailto:")):
+        return True
+    return bool(v) and not re.search(r"[:\\]", v) and not v.startswith("//")
+
+
 def nettoyer(fragment):
-    """Filtre de sécurité : ne garde que les balises et attributs autorisés.
+    """Filtre de sécurité : ne garde que les balises et attributs autorisés ; tout « < » qui
+    n'ouvre pas une balise autorisée est neutralisé.
     Les articles existants passent ce filtre sans modification."""
     def balise(m):
+        if m.group(2) is None:
+            return "&lt;"
         fermante, nom, attrs = m.group(1), m.group(2).lower(), m.group(3) or ""
         if nom not in BALISES:
             return ""
@@ -78,17 +92,13 @@ def nettoyer(fragment):
             a_nom = a_nom.lower()
             if a_nom not in ATTRIBUTS.get(nom, set()):
                 continue
-            if a_nom in ("href", "src"):
-                v = html.unescape(a_val).strip().lower()
-                if not (v.startswith(("https://", "http://", "mailto:", "../", "/")) or re.match(r"^[\w%.-]", v)):
-                    continue
-                if v.startswith(("javascript:", "data:", "vbscript:")):
-                    continue
-            gardes.append(f'{a_nom}="{a_val}"')
+            if a_nom in ("href", "src") and not lien_sur(a_nom, a_val):
+                continue
+            gardes.append(f'{a_nom}="{a_val.replace("<", "&lt;")}"')
         return f"<{nom}" + "".join(" " + g for g in gardes) + ">"
 
     fragment = re.sub(r"(?is)<(script|style|iframe|object|embed)[^>]*>.*?</\1\s*>", "", fragment)
-    return re.sub(r"<(/?)([a-zA-Z0-9]+)((?:\s+[^>]*)?)\s*/?>", balise, fragment)
+    return re.sub(r"<(/?)([a-zA-Z0-9]+)((?:\s+[^>]*)?)\s*/?>|<", balise, fragment)
 
 
 # --------------------------------------------------------------- données
@@ -124,7 +134,7 @@ def attribut(v):
 
 
 SLUG = re.compile(r"^[\w-]+$")
-IMAGE = re.compile(r"^assets/img/articles/[\w.-]+$")
+IMAGE = re.compile(r"^assets/img/articles/[\w.-]+\.(jpe?g|png|webp|avif)$", re.I)
 
 
 def valider(a, equipe):

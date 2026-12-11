@@ -1,0 +1,7 @@
+# www.agora-media.fr : renvoie tout vers agora-media.fr (vraie redirection 301),
+# sauf le serveur de connexion de l'espace rédaction (/api).
+Options -Indexes
+RewriteEngine On
+RewriteRule ^\.well-known/ - [L]
+RewriteRule ^api(/|$) api/index.php [L]
+RewriteRule ^ https://agora-media.fr%{REQUEST_URI} [R=301,L]

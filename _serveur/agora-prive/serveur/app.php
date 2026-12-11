@@ -1,0 +1,641 @@
+<?php
+/* Agora — serveur de connexion de l'espace rédaction.
+ *
+ *  - Mot de passe + code à 6 chiffres envoyé par e-mail sur tout nouvel appareil (puis tous les 30 jours).
+ *  - Les clés GitHub restent ici : le navigateur ne les voit jamais.
+ *  - Chaque action est autorisée selon le rôle, et consignée dans un journal.
+ *  - Seul le site agora-media.fr peut l'appeler (contrôle d'origine + en-tête + cookies stricts).
+ */
+declare(strict_types=1);
+
+const DEPOT = 'ethan-ryckebusch/agora-media';
+const CODE_DUREE = 600;            // 10 minutes
+const CODE_ESSAIS = 5;
+const SESSION_MAX = 43200;         // 12 heures
+const SESSION_INACTIVE = 7200;     // 2 heures
+const APPAREIL_DUREE = 2592000;    // 30 jours
+const ROLES = ['redacteur', 'chef', 'admin'];
+
+final class Refus extends Exception {
+    public function __construct(string $m, public int $statut = 400) { parent::__construct($m); }
+}
+
+$prive = dirname(__DIR__);
+$config = require $prive . '/config.php';
+$dev = !empty($config['dev']);
+ini_set('display_errors', '0');
+date_default_timezone_set('UTC');
+
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+header('X-Robots-Tag: noindex');
+header('Referrer-Policy: no-referrer');
+
+set_exception_handler(function (Throwable $e) {
+    if ($e instanceof Refus) repondre(['erreur' => $e->getMessage()], $e->statut);
+    error_log('agora: ' . $e->getMessage() . ' @' . basename($e->getFile()) . ':' . $e->getLine());
+    repondre(['erreur' => 'Le serveur a rencontré un problème. Réessaie dans un instant.'], 500);
+});
+
+function repondre(array $d, int $statut = 200): never {
+    http_response_code($statut);
+    echo json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
+/* ------------------------------------------------------------ qui appelle ? */
+header('Vary: Origin');
+$origine = $_SERVER['HTTP_ORIGIN'] ?? '';
+if (!hash_equals($config['origine'], $origine)) repondre(['erreur' => 'Accès refusé.'], 403);
+header('Access-Control-Allow-Origin: ' . $config['origine']);
+header('Access-Control-Allow-Credentials: true');
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    header('Access-Control-Allow-Methods: POST');
+    header('Access-Control-Allow-Headers: content-type, x-agora');
+    header('Access-Control-Max-Age: 600');
+    http_response_code(204);
+    exit;
+}
+if (!$dev && ($_SERVER['HTTPS'] ?? '') !== 'on' && ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https') repondre(['erreur' => 'Connexion non sécurisée.'], 403);
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || ($_SERVER['HTTP_X_AGORA'] ?? '') !== '1'
+    || !str_starts_with($_SERVER['CONTENT_TYPE'] ?? '', 'application/json')) repondre(['erreur' => 'Requête invalide.'], 400);
+if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 8_000_000) repondre(['erreur' => 'Envoi trop volumineux.'], 413);
+
+$action = trim(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen('/api')), '/');
+$entree = json_decode((string) file_get_contents('php://input'), true);
+if (!is_array($entree)) repondre(['erreur' => 'Requête invalide.'], 400);
+
+/* ------------------------------------------------------------ base de données */
+$premiere = !file_exists($prive . '/base.sqlite');
+umask(0077);
+$db = new PDO('sqlite:' . $prive . '/base.sqlite', null, null, [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_TIMEOUT => 8]);
+if ($premiere || sql("SELECT name FROM sqlite_master WHERE name='journal'")->fetch() === false) {
+    $db->exec('CREATE TABLE IF NOT EXISTS comptes (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, nom TEXT NOT NULL, role TEXT NOT NULL, auteur TEXT, mdp TEXT, cree INTEGER NOT NULL, vu INTEGER);
+        CREATE TABLE IF NOT EXISTS sessions (h TEXT PRIMARY KEY, compte TEXT NOT NULL, cree INTEGER NOT NULL, vu INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS appareils (h TEXT PRIMARY KEY, compte TEXT NOT NULL, expire INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS defis (id TEXT PRIMARY KEY, type TEXT NOT NULL, compte TEXT NOT NULL, email TEXT NOT NULL, code TEXT NOT NULL, essais INTEGER NOT NULL DEFAULT 0, expire INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS limites (cle TEXT NOT NULL, quand INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS limites_cle ON limites (cle, quand);
+        CREATE TABLE IF NOT EXISTS branches (nom TEXT PRIMARY KEY, compte TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS journal (quand INTEGER NOT NULL, compte TEXT, nom TEXT, action TEXT NOT NULL, detail TEXT);');
+}
+if (!sql('SELECT 1 FROM comptes LIMIT 1')->fetch() && !empty($config['admin']['email'])) {
+    sql('INSERT INTO comptes (id, email, nom, role, cree) VALUES (?, ?, ?, ?, ?)',
+        [alea(12), courriel($config['admin']['email']), $config['admin']['nom'], 'admin', time()]);
+}
+if (random_int(1, 50) === 1) {   // ménage
+    sql('DELETE FROM limites WHERE quand < ?', [time() - 86400]);
+    sql('DELETE FROM defis WHERE expire < ?', [time()]);
+    sql('DELETE FROM sessions WHERE cree < ? OR vu < ?', [time() - SESSION_MAX, time() - SESSION_INACTIVE]);
+    sql('DELETE FROM appareils WHERE expire < ?', [time()]);
+    sql('DELETE FROM journal WHERE quand < ?', [time() - 31536000]);
+}
+
+function sql(string $q, array $p = []): PDOStatement {
+    global $db;
+    $s = $db->prepare($q);
+    $s->execute($p);
+    return $s;
+}
+function alea(int $octets): string { return bin2hex(random_bytes($octets)); }
+function champ(string $n, int $max = 500): string {
+    global $entree;
+    $v = $entree[$n] ?? '';
+    if (!is_string($v) || strlen($v) > $max || !mb_check_encoding($v, 'UTF-8')) throw new Refus('Requête invalide.');
+    return $v;
+}
+function courriel(string $v): string {
+    $v = mb_strtolower(trim($v));
+    if (strlen($v) > 190 || !filter_var($v, FILTER_VALIDATE_EMAIL)) throw new Refus('Adresse e-mail invalide.');
+    return $v;
+}
+function empreinte(string $v): string { global $config; return hash_hmac('sha256', $v, $config['cle']); }
+function journal(?array $c, string $action, string $detail = ''): void {
+    sql('INSERT INTO journal VALUES (?, ?, ?, ?, ?)', [time(), $c['id'] ?? null, $c['nom'] ?? null, $action, mb_substr($detail, 0, 300)]);
+}
+/* Refuse au-delà de $max évènements en $duree secondes (l'adresse IP n'est gardée que sous forme d'empreinte, 24 h). */
+function limiter(string $quoi, string $qui, int $max, int $duree): void {
+    $cle = empreinte($quoi . '|' . $qui);
+    if ((int) sql('SELECT COUNT(*) FROM limites WHERE cle = ? AND quand > ?', [$cle, time() - $duree])->fetchColumn() >= $max)
+        throw new Refus('Trop de tentatives. Patiente quelques minutes avant de réessayer.', 429);
+    sql('INSERT INTO limites VALUES (?, ?)', [$cle, time()]);
+}
+function ip(): string { return $_SERVER['REMOTE_ADDR'] ?? ''; }
+
+/* ------------------------------------------------------------ cookies et sessions */
+function cookieNom(string $n): string { global $dev; return ($dev ? '' : '__Host-') . 'agora_' . $n; }
+function poserCookie(string $n, string $v, int $duree): void {
+    global $dev;
+    setcookie(cookieNom($n), $v, ['expires' => $duree ? time() + $duree : 1, 'path' => '/', 'secure' => !$dev, 'httponly' => true, 'samesite' => 'Strict']);
+}
+function compteConnecte(): ?array {
+    $j = $_COOKIE[cookieNom('s')] ?? '';
+    if (!is_string($j) || strlen($j) !== 64) return null;
+    $h = hash('sha256', $j);
+    $s = sql('SELECT * FROM sessions WHERE h = ?', [$h])->fetch();
+    if (!$s || $s['cree'] < time() - SESSION_MAX || $s['vu'] < time() - SESSION_INACTIVE) return null;
+    if ($s['vu'] < time() - 60) sql('UPDATE sessions SET vu = ? WHERE h = ?', [time(), $h]);
+    $c = sql('SELECT * FROM comptes WHERE id = ?', [$s['compte']])->fetch();
+    return $c ?: null;
+}
+function exiger(string $role = 'redacteur'): array {
+    $c = compteConnecte();
+    if (!$c) throw new Refus('Ta session a expiré. Reconnecte-toi.', 401);
+    if (array_search($c['role'], ROLES, true) < array_search($role, ROLES, true)) throw new Refus('Tu n’as pas le droit de faire cette action.', 403);
+    return $c;
+}
+function estChef(array $c): bool { return $c['role'] !== 'redacteur'; }
+function ouvrirSession(array $c, bool $retenir): array {
+    $j = alea(32);
+    sql('INSERT INTO sessions VALUES (?, ?, ?, ?)', [hash('sha256', $j), $c['id'], time(), time()]);
+    poserCookie('s', $j, SESSION_MAX);
+    if ($retenir) {
+        $a = alea(32);
+        sql('INSERT INTO appareils VALUES (?, ?, ?)', [hash('sha256', $a), $c['id'], time() + APPAREIL_DUREE]);
+        poserCookie('a', $a, APPAREIL_DUREE);
+    }
+    sql('UPDATE comptes SET vu = ? WHERE id = ?', [time(), $c['id']]);
+    journal($c, 'connexion');
+    return ['compte' => fiche($c)];
+}
+function fiche(array $c): array { return ['id' => $c['id'], 'nom' => $c['nom'], 'email' => $c['email'], 'role' => $c['role'], 'auteur' => $c['auteur']]; }
+function appareilConnu(array $c): bool {
+    $a = $_COOKIE[cookieNom('a')] ?? '';
+    return is_string($a) && strlen($a) === 64
+        && (bool) sql('SELECT 1 FROM appareils WHERE h = ? AND compte = ? AND expire > ?', [hash('sha256', $a), $c['id'], time()])->fetch();
+}
+function toutDeconnecter(string $id): void {
+    sql('DELETE FROM sessions WHERE compte = ?', [$id]);
+    sql('DELETE FROM appareils WHERE compte = ?', [$id]);
+    sql('DELETE FROM defis WHERE compte = ?', [$id]);
+}
+
+/* ------------------------------------------------------------ mots de passe et codes */
+function hacher(string $m): string { return password_hash($m, PASSWORD_ARGON2ID, ['memory_cost' => 19456, 'time_cost' => 3, 'threads' => 1]); }
+function verifierMdp(?string $h, string $m): bool {
+    // même durée de calcul quand le compte n'existe pas, pour ne rien révéler
+    static $leurre = '$argon2id$v=19$m=19456,t=3,p=1$NEVzOXF3Ti5kaTdBYnZqZA$48aFcOcWMq7h+Szgi+i5fYVR1ugsVC0IoQLpgCTJJSE';
+    $ok = password_verify($m, $h ?? $leurre);
+    return $h !== null && $ok;
+}
+function controlerMdp(string $m, string $email, string $nom): void {
+    if (mb_strlen($m) < 12) throw new Refus('Choisis un mot de passe d’au moins 12 caractères.');
+    if (strlen($m) > 200) throw new Refus('Mot de passe trop long.');
+    $types = preg_match('/[a-z]/', $m) + preg_match('/[A-Z]/', $m) + preg_match('/[0-9]/', $m) + preg_match('/[^A-Za-z0-9]/', $m);
+    if (mb_strlen($m) < 20 && $types < 3) throw new Refus('Mélange au moins trois types de caractères (minuscules, majuscules, chiffres, symboles), ou fais une phrase de 20 caractères.');
+    $bas = mb_strtolower($m);
+    $mots = ['agora', 'azerty', 'qwerty', '123456', 'motdepasse', 'password', 'abcdef', explode('@', $email)[0], mb_strtolower(explode(' ', $nom)[0])];
+    foreach ($mots as $x) if (strlen($x) > 2 && str_contains($bas, $x)) throw new Refus('Mot de passe trop prévisible : évite ton prénom, ton adresse, « agora », « azerty »…');
+    if (preg_match('/(.)\1{3,}/u', $m)) throw new Refus('Évite les caractères répétés.');
+}
+function creerDefi(string $type, array $c, string $email): string {
+    limiter('envoi', $c['id'], 6, 3600);
+    $id = alea(16);
+    $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    sql('DELETE FROM defis WHERE compte = ? AND type = ?', [$c['id'], $type]);
+    sql('INSERT INTO defis (id, type, compte, email, code, expire) VALUES (?, ?, ?, ?, ?, ?)', [$id, $type, $c['id'], $email, empreinte($id . '|' . $code), time() + CODE_DUREE]);
+    $pourquoi = ['connexion' => 'te connecter à l’espace rédaction', 'oubli' => 'choisir ton mot de passe', 'email' => 'confirmer ta nouvelle adresse e-mail'][$type];
+    $alerte = $type === 'connexion' ? 'Tu n’es pas à l’origine de cette demande ? Quelqu’un connaît ton mot de passe : change-le vite.' : 'Tu n’es pas à l’origine de cette demande ? Ignore ce message.';
+    envoyerMail($email, "$code : ton code Agora", ['titre' => 'Ton code de vérification', 'texte' => ["Bonjour,", "Voici ton code pour $pourquoi :"],
+        'code' => $code, 'apres' => ['Il est valable 10 minutes.'], 'note' => ['Ne communique ce code à personne : l’équipe Agora ne te le demandera jamais.', $alerte]]);
+    return $id;
+}
+function verifierDefi(array $types): array {
+    $id = champ('defi', 64);
+    $code = preg_replace('/\s+/', '', champ('code', 20));
+    limiter('code', ip(), 40, 900);
+    $faux = new Refus('Code incorrect ou expiré.', 403);
+    // l'essai est compté AVANT la vérification : impossible d'en faire plus en envoyant tout en même temps
+    if (sql('UPDATE defis SET essais = essais + 1 WHERE id = ? AND essais < ? AND expire > ?', [$id, CODE_ESSAIS, time()])->rowCount() !== 1) throw $faux;
+    $d = sql('SELECT * FROM defis WHERE id = ?', [$id])->fetch();
+    if (!$d || !in_array($d['type'], $types, true) || !hash_equals($d['code'], empreinte($id . '|' . $code))) throw $faux;
+    if (sql('DELETE FROM defis WHERE id = ?', [$id])->rowCount() !== 1) throw $faux;
+    return $d;
+}
+function masquer(string $e): string { [$a, $b] = explode('@', $e, 2); return mb_substr($a, 0, 2) . '•••@' . $b; }
+
+/* ------------------------------------------------------------ envoi d'e-mails */
+/* Version texte (messageries simples) et version mise en page aux couleurs d'Agora.
+   $m : titre, texte[], code?, bouton? [libellé, adresse], apres[]?, note[]? */
+function mailTexte(array $m): string {
+    $p = $m['texte'];
+    if (isset($m['code'])) $p[] = '    ' . $m['code'];
+    if (isset($m['bouton'])) $p[] = $m['bouton'][0] . ' : ' . $m['bouton'][1];
+    return implode("\n\n", array_merge($p, $m['apres'] ?? [], $m['note'] ?? [], ['Agora'])) . "\n";
+}
+function mailHtml(array $m): string {
+    // espace insécable avant « ? ! : ; » pour éviter qu'ils passent seuls à la ligne
+    $e = fn (string $v): string => preg_replace('/ ([?!:;])/', "\u{A0}$1", htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+    $titre = "Commissioner,'Arial Black','Helvetica Neue',Arial,sans-serif";
+    $police = "Fustat,'Helvetica Neue',Helvetica,Arial,sans-serif";
+    $para = fn (array $l, string $style): string => implode('', array_map(fn ($x) => "<p style=\"margin:0 0 14px;font-family:$police;$style\">" . $e($x) . '</p>', $l));
+    $corps = $para($m['texte'], 'font-size:16px;line-height:1.55;color:#1a1a1a');
+    if (isset($m['code'])) $corps .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:10px 0 22px"><tr><td align="center" bgcolor="#fff8ee" style="background:#fff8ee;border:2px solid #ff4d25;border-radius:20px;padding:22px 8px">'
+        . "<span style=\"font-family:$titre;font-size:42px;line-height:1;font-weight:800;letter-spacing:9px;padding-left:9px;color:#ff4d25\">" . $e($m['code']) . '</span></td></tr></table>';
+    if (isset($m['bouton'])) $corps .= '<table role="presentation" cellpadding="0" cellspacing="0" style="margin:10px 0 22px"><tr><td bgcolor="#ff4d25" style="background:#ff4d25;border-radius:15px">'
+        . '<a href="' . $e($m['bouton'][1]) . "\" style=\"display:inline-block;padding:15px 28px;font-family:$titre;font-size:16px;font-weight:800;color:#ffffff;text-decoration:none\">" . $e($m['bouton'][0]) . '</a></td></tr></table>';
+    $corps .= $para($m['apres'] ?? [], 'font-size:16px;line-height:1.55;color:#1a1a1a');
+    if (!empty($m['note'])) $corps .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px"><tr><td style="border-left:4px solid #01a4a0;padding:2px 0 0 14px">' . $para($m['note'], 'font-size:14px;line-height:1.5;color:#5c5551') . '</td></tr></table>';
+    $apercu = $e(implode(' ', array_slice($m['texte'], 1)) . ' ' . ($m['apres'][0] ?? ''));
+    return '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only"><title>' . $e($m['titre']) . '</title></head>'
+        . '<body style="margin:0;padding:0;background:#fff8ee"><div style="display:none;max-height:0;overflow:hidden;opacity:0">' . $apercu . '</div>'
+        . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#fff8ee" style="background:#fff8ee"><tr><td align="center" style="padding:28px 14px">'
+        . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:30px;overflow:hidden;border-collapse:separate;border:1px solid #f6e6d3" bgcolor="#ffffff">'
+        . '<tr><td bgcolor="#ff4d25" style="background:#ff4d25;background-image:linear-gradient(100deg,#ff4d25,#ff7a41);border-radius:29px 29px 0 0;padding:26px 32px"><img src="cid:logo@agora-media.fr" width="140" alt="Agora" style="display:block;border:0;width:140px;height:auto;font-family:' . $titre . ';font-size:26px;font-weight:800;color:#ffffff"></td></tr>'
+        . "<tr><td style=\"padding:32px 32px 24px\"><h1 style=\"margin:0 0 18px;font-family:$titre;font-size:26px;line-height:1.2;font-weight:800;color:#ff4d25\">" . $e($m['titre']) . '</h1>' . $corps . '</td></tr></table>'
+        . "<p style=\"margin:20px 0 0;font-family:$police;font-size:13px;line-height:1.5;color:#6f6661\"><strong style=\"color:#01817e\">Questionner. Comprendre. Débattre.</strong><br><a href=\"https://agora-media.fr/\" style=\"color:#6f6661\">agora-media.fr</a></p>"
+        . '</td></tr></table></body></html>';
+}
+function mailCorps(array $m): string {
+    $alt = 'alt-' . alea(12); $lie = 'lie-' . alea(12);
+    $bloc = fn (string $type, string $v, string $plus = ''): string => "Content-Type: $type\r\nContent-Transfer-Encoding: base64\r\n$plus\r\n" . chunk_split(base64_encode($v));
+    return "Content-Type: multipart/alternative; boundary=\"$alt\"\r\n\r\n--$alt\r\n" . $bloc('text/plain; charset=utf-8', str_replace("\n", "\r\n", mailTexte($m)))
+        . "--$alt\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=\"$lie\"\r\n\r\n--$lie\r\n" . $bloc('text/html; charset=utf-8', mailHtml($m))
+        . "--$lie\r\n" . $bloc('image/png; name="agora.png"', (string) file_get_contents(__DIR__ . '/logo.png'), "Content-ID: <logo@agora-media.fr>\r\nContent-Disposition: inline; filename=\"agora.png\"\r\n")
+        . "--$lie--\r\n--$alt--\r\n";
+}
+function envoyerMail(string $a, string $sujet, array $message): void {
+    global $config, $dev;
+    $s = $config['smtp'];
+    $a = courriel($a);
+    $f = @stream_socket_client($s['hote'], $n, $m, 15, STREAM_CLIENT_CONNECT, stream_context_create(['ssl' => ['verify_peer' => true, 'verify_peer_name' => true]]));
+    if (!$f) throw new Refus('L’envoi de l’e-mail a échoué. Réessaie dans un instant.', 503);
+    stream_set_timeout($f, 15);
+    $dire = function (?string $ligne, string $attendu) use ($f) {
+        if ($ligne !== null) fwrite($f, $ligne . "\r\n");
+        do { $r = (string) fgets($f, 1000); } while (strlen($r) > 3 && $r[3] === '-');
+        if (!str_starts_with($r, $attendu)) { error_log('agora smtp: ' . substr($r, 0, 120)); throw new Refus('L’envoi de l’e-mail a échoué. Réessaie dans un instant.', 503); }
+    };
+    try {
+        $dire(null, '220');
+        $dire('EHLO www.agora-media.fr', '250');
+        $dire('AUTH PLAIN ' . base64_encode("\0" . $s['identifiant'] . "\0" . $s['mdp']), '235');
+        $dire('MAIL FROM:<' . $s['identifiant'] . '>', '250');
+        $dire("RCPT TO:<$a>", '25');
+        $dire('DATA', '354');
+        $dire('From: Agora <' . $s['identifiant'] . ">\r\nTo: <$a>\r\nSubject: =?UTF-8?B?" . base64_encode($sujet) . "?=\r\nDate: " . date('r')
+            . "\r\nMessage-ID: <" . alea(12) . "@agora-media.fr>\r\nMIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\n" . mailCorps($message) . '.', '250');
+        fwrite($f, "QUIT\r\n");
+    } finally { fclose($f); }
+}
+function prevenir(string $a, string $sujet, string $texte, string $titre): void {
+    try { envoyerMail($a, $sujet, ['titre' => $titre, 'texte' => ['Bonjour,', $texte], 'note' => ['Ce n’est pas toi ? Préviens vite un administrateur.']]); } catch (Throwable) { /* information seulement */ }
+}
+
+/* ------------------------------------------------------------ GitHub */
+final class ErreurGitHub extends Exception { public function __construct(public int $statut, string $m) { parent::__construct($m); } }
+function gh(string $methode, string $chemin, ?array $corps = null, string $qui = 'robot', bool $brut = false): mixed {
+    global $config;
+    $c = curl_init($config['github_api'] . $chemin);
+    $h = ['Accept: application/vnd.github.' . ($brut ? 'raw+json' : '') . ($brut ? '' : 'json'), 'X-GitHub-Api-Version: 2022-11-28',
+        'Authorization: Bearer ' . $config[$qui === 'validation' ? 'jeton_validation' : 'jeton_robot']];
+    $o = [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 25, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_USERAGENT => 'agora-redaction', CURLOPT_CUSTOMREQUEST => $methode, CURLOPT_FOLLOWLOCATION => false];
+    if ($corps !== null) { $o[CURLOPT_POSTFIELDS] = json_encode($corps, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR); $h[] = 'Content-Type: application/json'; }
+    curl_setopt_array($c, $o + [CURLOPT_HTTPHEADER => $h]);
+    $r = curl_exec($c);
+    $st = (int) curl_getinfo($c, CURLINFO_HTTP_CODE);
+    if ($r === false || $st === 0) throw new Refus('GitHub ne répond pas. Réessaie dans un instant.', 502);
+    if ($st === 204) return null;
+    $d = $brut && $st < 300 ? $r : json_decode($r, true);
+    if ($st >= 300) throw new ErreurGitHub($st, is_array($d) ? (string) ($d['message'] ?? '') : '');
+    return $d;
+}
+function repo(string $suite): string { return '/repos/' . DEPOT . $suite; }
+function segments(string $p): string { return implode('/', array_map('rawurlencode', explode('/', $p))); }
+function nfc(string $s): string { return class_exists('Normalizer') ? Normalizer::normalize($s, Normalizer::FORM_C) : $s; }
+function lireFichierMain(string $p): ?string {
+    try { return gh('GET', repo('/contents/' . segments($p) . '?ref=main'), null, 'robot', true); }
+    catch (ErreurGitHub $e) { if ($e->statut === 404) return null; throw $e; }
+}
+function pointeBranche(string $b): ?string {
+    try { return gh('GET', repo('/git/ref/heads/' . segments($b)))['object']['sha']; }
+    catch (ErreurGitHub $e) { if ($e->statut === 404) return null; throw $e; }
+}
+
+const BRANCHE = '~^redaction/[a-z0-9-]{1,160}$~D';
+const ARTICLE = '~^_contenu/articles/([\p{L}\p{N}-]{1,140})\.json$~uD';
+const IMAGE = '~^assets/img/articles/[a-zA-Z0-9._-]{1,120}\.(jpe?g|png|webp|avif)$~D';
+const IMAGE_ENVOI = '~^assets/img/articles/[a-z0-9-]{1,100}\.jpg$~D';
+const EFFACABLE = ['~^assets/img/partage/[a-zA-Z0-9._-]{1,120}\.jpg$~D', '~^article/[\p{L}\p{N}-]{1,140}\.html$~uD'];
+const EQUIPE = '_contenu/equipe.json';
+
+function branche(): string {
+    $b = champ('branche', 200);
+    if (!preg_match(BRANCHE, $b)) throw new Refus('Brouillon invalide.');
+    return $b;
+}
+/* Un rédacteur ne touche qu'à ses propres brouillons. */
+function droitBranche(array $c, string $b): void {
+    if (estChef($c)) return;
+    if (sql('SELECT compte FROM branches WHERE nom = ?', [$b])->fetchColumn() === $c['id']) return;
+    if ($c['auteur']) {   // co-rédacteur de l'article de ce brouillon
+        foreach (gh('GET', repo('/compare/main...' . segments($b)))['files'] ?? [] as $f) {
+            if (!preg_match(ARTICLE, nfc($f['filename'])) || $f['status'] === 'removed') continue;
+            $a = json_decode((string) gh('GET', repo('/contents/' . segments($f['filename']) . '?ref=' . rawurlencode($b)), null, 'robot', true), true);
+            if (in_array($c['auteur'], $a['auteurs'] ?? [], true)) return;
+        }
+    }
+    throw new Refus('Ce brouillon appartient à quelqu’un d’autre.', 403);
+}
+function controlerFichier(array $c, array $f, array $equipe): array {
+    $p = $f['chemin'] ?? null;
+    if (!is_string($p) || strlen($p) > 400 || !mb_check_encoding($p, 'UTF-8')) throw new Refus('Fichier invalide.');
+    $p = nfc($p);
+    if (!empty($f['supprimer'])) {
+        $ok = preg_match(ARTICLE, $p) || preg_match(IMAGE, $p);
+        foreach (EFFACABLE as $r) $ok = $ok || preg_match($r, $p);
+        if (!$ok || !estChef($c)) throw new Refus('Suppression refusée.', 403);
+        return ['path' => $p, 'supprimer' => true];
+    }
+    if ($p === EQUIPE) {
+        if ($c['role'] !== 'admin') throw new Refus('Seul un administrateur peut modifier l’équipe.', 403);
+        $d = json_decode((string) ($f['contenu'] ?? ''), true);
+        if (!is_array($d) || !$d) throw new Refus('Équipe invalide.');
+        foreach ($d as $k => $m) if (!preg_match('~^[a-z0-9-]{1,80}$~D', (string) $k) || !is_array($m) || !is_string($m['nom'] ?? null) || preg_match('/[<>"]/', $m['nom'])) throw new Refus('Équipe invalide.');
+        return ['path' => $p, 'contenu' => (string) $f['contenu']];
+    }
+    if (preg_match(ARTICLE, $p)) {
+        $t = $f['contenu'] ?? null;
+        $d = is_string($t) && strlen($t) < 500_000 ? json_decode($t, true) : null;
+        if (!is_array($d) || !is_array($d['auteurs'] ?? null) || !is_string($d['titre'] ?? null) || !is_string($d['corps'] ?? null)) throw new Refus('Article invalide.');
+        foreach ($d['auteurs'] as $a) if (!is_string($a) || ($a !== '' && !isset($equipe[$a]))) throw new Refus('Rédacteur inconnu.');
+        $img = $d['image'] ?? '';
+        if ($img !== '' && $img !== null && !(is_string($img) && preg_match(IMAGE, $img))) throw new Refus('Image invalide.');
+        if (!estChef($c)) {
+            if ($c['auteur'] && !in_array($c['auteur'], $d['auteurs'], true)) throw new Refus('Tu dois être rédacteur ou co-rédacteur de l’article.', 403);
+            if (($d['publie'] ?? true) !== true) throw new Refus('Seul un rédacteur en chef peut dépublier.', 403);
+            $main = lireFichierMain($p);
+            if ($main !== null && (!$c['auteur'] || !in_array($c['auteur'], json_decode($main, true)['auteurs'] ?? [], true))) throw new Refus('Cet article appartient à un autre rédacteur.', 403);
+        }
+        return ['path' => $p, 'contenu' => $t];
+    }
+    if (preg_match(IMAGE_ENVOI, $p)) {
+        $bin = base64_decode((string) ($f['base64'] ?? ''), true);
+        if ($bin === false || strlen($bin) > 4_000_000) throw new Refus('Image invalide ou trop lourde.');
+        $i = @getimagesizefromstring($bin);
+        if (!$i || $i[2] !== IMAGETYPE_JPEG || $i[0] > 4000 || $i[1] > 4000) throw new Refus('L’image doit être un JPEG.');
+        if (!estChef($c) && lireFichierMain($p) !== null) throw new Refus('Cette image existe déjà.', 403);
+        return ['path' => $p, 'binaire' => $bin];
+    }
+    throw new Refus('Ce fichier ne peut pas être modifié depuis l’espace rédaction.', 403);
+}
+
+/* Commit sur une branche de brouillon, créée au besoin depuis main. */
+function enregistrer(array $c): array {
+    $b = branche();
+    global $entree;
+    $fichiers = $entree['fichiers'] ?? null;
+    if (!is_array($fichiers) || !$fichiers || count($fichiers) > 6) throw new Refus('Requête invalide.');
+    $tete = pointeBranche($b);
+    if ($tete !== null) droitBranche($c, $b);
+    $equipe = json_decode((string) lireFichierMain(EQUIPE), true) ?: [];
+    $prets = [];
+    foreach ($fichiers as $f) { if (!is_array($f)) throw new Refus('Requête invalide.'); $prets[] = controlerFichier($c, $f, $equipe); }
+    $base = $tete ?? pointeBranche('main');
+    $arbre = [];
+    foreach ($prets as $f) {
+        $sha = null;
+        if (empty($f['supprimer'])) $sha = gh('POST', repo('/git/blobs'), ['content' => base64_encode($f['binaire'] ?? $f['contenu']), 'encoding' => 'base64'])['sha'];
+        $arbre[] = ['path' => $f['path'], 'mode' => '100644', 'type' => 'blob', 'sha' => $sha];
+    }
+    $t = gh('POST', repo('/git/trees'), ['base_tree' => gh('GET', repo("/git/commits/$base"))['tree']['sha'], 'tree' => $arbre])['sha'];
+    $message = trim(preg_replace('/[\x00-\x09\x0b-\x1f]/', '', champ('message', 1000))) ?: 'Espace rédaction';
+    $n = gh('POST', repo('/git/commits'), ['message' => $message, 'tree' => $t, 'parents' => [$base]])['sha'];
+    if ($tete !== null) gh('PATCH', repo('/git/refs/heads/' . segments($b)), ['sha' => $n, 'force' => false]);
+    else { gh('POST', repo('/git/refs'), ['ref' => "refs/heads/$b", 'sha' => $n]); sql('INSERT OR REPLACE INTO branches VALUES (?, ?)', [$b, $c['id']]); }
+    journal($c, 'enregistrement', $b);
+    return ['sha' => $n];
+}
+function proposition(int $n): array {
+    $p = gh('GET', repo("/pulls/$n"));
+    if ($p['state'] !== 'open' || $p['base']['ref'] !== 'main' || !preg_match(BRANCHE, $p['head']['ref']) || ($p['head']['repo']['full_name'] ?? '') !== DEPOT)
+        throw new Refus('Cette proposition n’est plus valable.', 409);
+    return $p;
+}
+function numero(): int { global $entree; $n = $entree['numero'] ?? 0; if (!is_int($n) || $n < 1) throw new Refus('Requête invalide.'); return $n; }
+
+/* Publication : contrôle de TOUS les fichiers modifiés, vérification automatique, validation, fusion. */
+function publier(array $c): array {
+    $n = numero();
+    $p = proposition($n);
+    $b = $p['head']['ref'];
+    $sha = pointeBranche($b) ?? throw new Refus('Ce brouillon n’existe plus.', 409);
+    $attendu = champ('sha', 64);
+    if ($attendu !== '' && !hash_equals($sha, $attendu)) throw new Refus('L’article a été modifié entre-temps. Relis-le avant de publier.', 409);
+    $fichiers = gh('GET', repo("/compare/main...$sha"))['files'] ?? [];
+    if (!$fichiers || count($fichiers) > 10) throw new Refus('Cette proposition ne contient rien à publier.', 409);
+    foreach ($fichiers as $f) {
+        foreach (array_filter([$f['filename'], $f['previous_filename'] ?? null]) as $nom) {
+            $nom = nfc($nom);
+            $ok = preg_match(ARTICLE, $nom) || preg_match(IMAGE, $nom) || ($nom === EQUIPE && $c['role'] === 'admin');
+            if (($f['status'] ?? '') === 'removed') foreach (EFFACABLE as $r) $ok = $ok || preg_match($r, $nom);
+            if (!$ok) { journal($c, 'publication bloquée', "$b : $nom"); throw new Refus("Publication bloquée : cette proposition modifie un fichier inattendu ($nom). Préviens un administrateur.", 403); }
+        }
+    }
+    $v = null;
+    foreach (gh('GET', repo("/commits/$sha/check-runs"))['check_runs'] ?? [] as $x) if ($x['name'] === 'Vérifier et générer') { $v = $x; break; }
+    if (!$v || $v['status'] !== 'completed') return ['etat' => 'verification'];
+    if ($v['conclusion'] !== 'success') throw new Refus('La vérification automatique a échoué : l’article contient une erreur (détails sur GitHub, onglet Actions).', 409);
+    $deja = array_filter(gh('GET', repo("/pulls/$n/reviews?per_page=100")), fn ($r) => $r['state'] === 'APPROVED' && $r['commit_id'] === $sha);
+    if (!$deja) gh('POST', repo("/pulls/$n/reviews"), ['event' => 'APPROVE', 'commit_id' => $sha, 'body' => 'Validé par ' . $c['nom'] . ' via l’espace rédaction.'], 'validation');
+    try { gh('PUT', repo("/pulls/$n/merge"), ['merge_method' => 'squash', 'sha' => $sha, 'commit_title' => $p['title'] . " (#$n)"], 'validation'); }
+    catch (ErreurGitHub $e) { if (in_array($e->statut, [405, 409], true)) return ['etat' => 'finalisation']; throw $e; }
+    try { gh('DELETE', repo('/git/refs/heads/' . segments($b))); } catch (ErreurGitHub) { /* déjà supprimée */ }
+    sql('DELETE FROM branches WHERE nom = ?', [$b]);
+    journal($c, 'publication', $p['title']);
+    return ['etat' => 'publie'];
+}
+
+/* ------------------------------------------------------------ actions */
+function nomPropre(string $n): string {
+    $n = trim(preg_replace('/\s+/u', ' ', $n));
+    if (mb_strlen($n) < 2 || mb_strlen($n) > 80 || preg_match('/[<>"\x00-\x1f]/', $n)) throw new Refus('Nom invalide.');
+    return $n;
+}
+$actions = [
+    'connexion' => function () {
+        $email = mb_strtolower(trim(champ('email', 200)));
+        $mdp = champ('mdp', 400);
+        limiter('connexion-ip', ip(), 30, 900);
+        limiter('connexion-compte', $email, 10, 900);
+        $c = sql('SELECT * FROM comptes WHERE email = ?', [$email])->fetch() ?: null;
+        if (!verifierMdp($c['mdp'] ?? null, $mdp)) throw new Refus('Adresse e-mail ou mot de passe incorrect.', 403);
+        if (appareilConnu($c)) return ouvrirSession($c, false);
+        return ['defi' => creerDefi('connexion', $c, $c['email']), 'vers' => masquer($c['email'])];
+    },
+    'code' => function () {
+        global $entree;
+        $d = verifierDefi(['connexion']);
+        $c = sql('SELECT * FROM comptes WHERE id = ?', [$d['compte']])->fetch() ?: throw new Refus('Code incorrect ou expiré.', 403);
+        return ouvrirSession($c, ($entree['retenir'] ?? false) === true);
+    },
+    'oubli' => function () {
+        $email = courriel(champ('email', 200));
+        limiter('oubli-ip', ip(), 10, 3600);
+        limiter('oubli', $email, 4, 3600);
+        $c = sql('SELECT * FROM comptes WHERE email = ?', [$email])->fetch();
+        // réponse identique que le compte existe ou non
+        if (!$c) { usleep(random_int(700_000, 1_600_000)); return ['defi' => alea(16)]; }
+        return ['defi' => creerDefi('oubli', $c, $c['email'])];
+    },
+    'nouveau-mdp' => function () {
+        $m = champ('mdp', 400);
+        $d0 = sql('SELECT c.* FROM defis d JOIN comptes c ON c.id = d.compte WHERE d.id = ?', [champ('defi', 64)])->fetch();
+        controlerMdp($m, $d0['email'] ?? 'x@x', $d0['nom'] ?? 'x');
+        $d = verifierDefi(['oubli']);
+        sql('UPDATE comptes SET mdp = ? WHERE id = ?', [hacher($m), $d['compte']]);
+        toutDeconnecter($d['compte']);
+        $c = sql('SELECT * FROM comptes WHERE id = ?', [$d['compte']])->fetch();
+        journal($c, 'mot de passe choisi');
+        prevenir($c['email'], 'Ton mot de passe Agora a été changé', 'Ton mot de passe de l’espace rédaction vient d’être changé.', 'Mot de passe changé');
+        return ouvrirSession($c, true);
+    },
+    'moi' => function () { $c = compteConnecte(); return ['compte' => $c ? fiche($c) : null]; },
+    'deconnexion' => function () {
+        $j = $_COOKIE[cookieNom('s')] ?? '';
+        if (is_string($j)) sql('DELETE FROM sessions WHERE h = ?', [hash('sha256', $j)]);
+        poserCookie('s', '', 0);
+        return ['ok' => true];
+    },
+    'deconnexion-partout' => function () { $c = exiger(); toutDeconnecter($c['id']); poserCookie('s', '', 0); poserCookie('a', '', 0); journal($c, 'déconnexion partout'); return ['ok' => true]; },
+    'changer-mdp' => function () {
+        $c = exiger();
+        limiter('mdp', $c['id'], 8, 900);
+        if (!verifierMdp($c['mdp'], champ('actuel', 400))) throw new Refus('Ton mot de passe actuel est incorrect.', 403);
+        $m = champ('mdp', 400);
+        controlerMdp($m, $c['email'], $c['nom']);
+        sql('UPDATE comptes SET mdp = ? WHERE id = ?', [hacher($m), $c['id']]);
+        toutDeconnecter($c['id']);
+        journal($c, 'mot de passe changé');
+        prevenir($c['email'], 'Ton mot de passe Agora a été changé', 'Ton mot de passe de l’espace rédaction vient d’être changé. Tes autres appareils ont été déconnectés.', 'Mot de passe changé');
+        return ouvrirSession($c, true);
+    },
+    'changer-email' => function () {
+        $c = exiger();
+        limiter('mdp', $c['id'], 8, 900);
+        if (!verifierMdp($c['mdp'], champ('actuel', 400))) throw new Refus('Ton mot de passe est incorrect.', 403);
+        $e = courriel(champ('email', 200));
+        if (sql('SELECT 1 FROM comptes WHERE email = ?', [$e])->fetch()) throw new Refus('Cette adresse est déjà utilisée.', 409);
+        return ['defi' => creerDefi('email', $c, $e), 'vers' => masquer($e)];
+    },
+    'confirmer-email' => function () {
+        $c = exiger();
+        $d = verifierDefi(['email']);
+        if ($d['compte'] !== $c['id']) throw new Refus('Code incorrect ou expiré.', 403);
+        try { sql('UPDATE comptes SET email = ? WHERE id = ?', [$d['email'], $c['id']]); } catch (PDOException) { throw new Refus('Cette adresse est déjà utilisée.', 409); }
+        journal($c, 'adresse changée');
+        prevenir($c['email'], 'Ton adresse Agora a été changée', 'L’adresse de connexion de ton compte Agora vient d’être remplacée par ' . masquer($d['email']) . '.', 'Adresse e-mail changée');
+        return ['compte' => fiche(['email' => $d['email']] + $c)];
+    },
+
+    'equipe' => function () {
+        exiger('admin');
+        return ['comptes' => sql('SELECT id, nom, email, role, auteur, vu, mdp IS NOT NULL AS actif FROM comptes ORDER BY nom')->fetchAll(),
+            'journal' => sql('SELECT quand, nom, action, detail FROM journal ORDER BY quand DESC LIMIT 60')->fetchAll()];
+    },
+    'equipe-ajouter' => function () {
+        $c = exiger('admin');
+        limiter('invitation', $c['id'], 20, 3600);
+        $nom = nomPropre(champ('nom', 200));
+        $e = courriel(champ('email', 200));
+        $role = champ('role', 20);
+        $auteur = champ('auteur', 90) ?: null;
+        if (!in_array($role, ROLES, true) || ($auteur !== null && !preg_match('~^[a-z0-9-]{1,80}$~D', $auteur))) throw new Refus('Requête invalide.');
+        if (sql('SELECT 1 FROM comptes WHERE email = ?', [$e])->fetch()) throw new Refus('Un accès existe déjà pour cette adresse.', 409);
+        envoyerMail($e, 'Bienvenue dans la rédaction d’Agora', ['titre' => 'Bienvenue dans la rédaction !',
+            'texte' => ["Bonjour $nom,", "{$c['nom']} t’a créé un accès à l’espace rédaction d’Agora. Pour l’activer, clique sur le bouton et saisis cette adresse e-mail : tu recevras un code pour choisir ton mot de passe."],
+            'bouton' => ['Choisir mon mot de passe', 'https://agora-media.fr/redaction/#/mot-de-passe-oublie']]);
+        sql('INSERT INTO comptes (id, email, nom, role, auteur, cree) VALUES (?, ?, ?, ?, ?, ?)', [alea(12), $e, $nom, $role, $auteur, time()]);
+        journal($c, 'accès créé', "$nom ($role)");
+        return ['ok' => true];
+    },
+    'equipe-role' => function () {
+        $c = exiger('admin');
+        $id = champ('id', 40); $role = champ('role', 20);
+        if (!in_array($role, ROLES, true)) throw new Refus('Requête invalide.');
+        if ($id === $c['id']) throw new Refus('Tu ne peux pas changer ton propre rôle.');
+        $x = sql('SELECT * FROM comptes WHERE id = ?', [$id])->fetch() ?: throw new Refus('Compte introuvable.', 404);
+        sql('UPDATE comptes SET role = ? WHERE id = ?', [$role, $id]);
+        journal($c, 'rôle changé', $x['nom'] . ' : ' . $role);
+        return ['ok' => true];
+    },
+    'equipe-supprimer' => function () {
+        $c = exiger('admin');
+        $id = champ('id', 40);
+        if ($id === $c['id']) throw new Refus('Tu ne peux pas supprimer ton propre accès.');
+        $x = sql('SELECT * FROM comptes WHERE id = ?', [$id])->fetch() ?: throw new Refus('Compte introuvable.', 404);
+        toutDeconnecter($id);
+        sql('DELETE FROM comptes WHERE id = ?', [$id]);
+        journal($c, 'accès supprimé', $x['nom']);
+        return ['ok' => true];
+    },
+
+    // lecture du dépôt (public), avec une liste fermée d'adresses
+    'lire' => function () {
+        global $entree;
+        exiger();
+        $p = champ('chemin', 1200);
+        $ok = preg_match('~^/(contents/[^?#]+\?ref=[^&#]+|git/(ref|matching-refs)/heads/[^?#]+|pulls\?state=open&per_page=100|pulls/\d+/reviews|compare/main\.\.\.[^?#]+|commits/[0-9a-f]{40}/check-runs)(&_=\d+)?$~D', $p);
+        if (!$ok || preg_match('~\.\.|%2e|%5c|[\x00-\x20\x5c]~i', preg_replace('~^/compare/main\.\.\.~', '', $p))) throw new Refus('Lecture refusée.', 403);
+        $brut = ($entree['brut'] ?? false) === true;
+        try { return ['donnees' => gh('GET', repo($p), null, 'robot', $brut)]; }
+        catch (ErreurGitHub $e) { throw new Refus($e->statut === 404 ? 'Élément introuvable sur GitHub.' : 'GitHub a refusé la lecture.', $e->statut === 404 ? 404 : 502); }
+    },
+    'articles' => function () {
+        exiger();
+        [$o, $n] = explode('/', DEPOT);
+        $q = 'query($o:String!,$n:String!){repository(owner:$o,name:$n){object(expression:"main:_contenu/articles"){... on Tree{entries{name object{... on Blob{text}}}}}}}';
+        $r = gh('POST', '/graphql', ['query' => $q, 'variables' => ['o' => $o, 'n' => $n]]);
+        $l = [];
+        foreach ($r['data']['repository']['object']['entries'] ?? throw new Refus('GitHub ne répond pas. Réessaie.', 502) as $x) {
+            $a = json_decode((string) ($x['object']['text'] ?? ''), true);
+            if (!is_array($a) || !str_ends_with($x['name'], '.json')) continue;
+            $l[] = ['slug' => nfc(substr($x['name'], 0, -5))] + $a;
+        }
+        $chemins = [];
+        foreach (gh('GET', repo('/git/trees/main?recursive=1'))['tree'] as $x) if (preg_match('~^(assets/img/(articles|partage)|article)/~', $x['path'])) $chemins[] = nfc($x['path']);
+        return ['articles' => $l, 'chemins' => $chemins];
+    },
+    'enregistrer' => fn () => enregistrer(exiger()),
+    'proposer' => function () {
+        $c = exiger();
+        $b = branche();
+        droitBranche($c, $b);
+        $titre = mb_substr(trim(preg_replace('/[\x00-\x1f]/', ' ', champ('titre', 400))), 0, 200) ?: 'Proposition';
+        $p = gh('POST', repo('/pulls'), ['title' => $titre, 'head' => $b, 'base' => 'main', 'body' => 'Proposé par **' . $c['nom'] . '** via l’espace rédaction.']);
+        journal($c, 'envoi en relecture', $titre);
+        return ['proposition' => ['number' => $p['number'], 'title' => $p['title'], 'head' => ['ref' => $b, 'sha' => $p['head']['sha'] ?? null]]];
+    },
+    'abandonner' => function () {
+        $c = exiger();
+        $b = branche();
+        droitBranche($c, $b);
+        [$o] = explode('/', DEPOT);
+        foreach (gh('GET', repo('/pulls?state=open&head=' . rawurlencode("$o:$b"))) as $p) if (($p['head']['ref'] ?? '') === $b) gh('PATCH', repo('/pulls/' . $p['number']), ['state' => 'closed']);
+        try { gh('DELETE', repo('/git/refs/heads/' . segments($b))); } catch (ErreurGitHub $e) { if (!in_array($e->statut, [404, 422], true)) throw $e; }
+        sql('DELETE FROM branches WHERE nom = ?', [$b]);
+        journal($c, 'brouillon supprimé', $b);
+        return ['ok' => true];
+    },
+    'corrections' => function () {
+        $c = exiger('chef');
+        $n = numero();
+        proposition($n);
+        $r = trim(champ('remarque', 4000)) ?: throw new Refus('Écris la remarque pour le rédacteur.');
+        gh('POST', repo("/pulls/$n/reviews"), ['event' => 'REQUEST_CHANGES', 'body' => $r], 'validation');
+        journal($c, 'corrections demandées', "#$n");
+        return ['ok' => true];
+    },
+    'publier' => fn () => publier(exiger('chef')),
+];
+
+if (!isset($actions[$action])) throw new Refus('Action inconnue.', 404);
+try { repondre($actions[$action]()); }
+catch (ErreurGitHub $e) {
+    error_log("agora github {$e->statut}: " . $e->getMessage());
+    if ($e->statut === 401) throw new Refus('La clé GitHub a expiré : préviens un administrateur.', 502);
+    if (in_array($e->statut, [409, 422], true)) throw new Refus('GitHub a refusé : quelqu’un a peut-être modifié la même chose. Recharge et réessaie.', 409);
+    throw new Refus('GitHub a refusé la demande (' . $e->statut . ').', 502);
+}
