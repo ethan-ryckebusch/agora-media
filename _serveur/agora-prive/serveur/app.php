@@ -54,7 +54,9 @@ header('Access-Control-Allow-Credentials: true');
 /* Compteur de vues des articles : aucun cookie, aucune donnée personnelle gardée.
    L'adresse IP ne sert qu'à ne pas compter deux fois la même lecture (empreinte effacée sous 24 h). */
 if (str_ends_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/api/vue') && $_SERVER['REQUEST_METHOD'] === 'POST') {
-    $slug = class_exists('Normalizer') ? Normalizer::normalize(trim((string) file_get_contents('php://input', false, null, 0, 600)), Normalizer::FORM_C) : '';
+    $slug = trim((string) file_get_contents('php://input', false, null, 0, 600));
+    if (class_exists('Normalizer')) $slug = Normalizer::normalize($slug, Normalizer::FORM_C);   // le navigateur l'a déjà normalisé
+    $etat = 'ignoree';
     $robot = preg_match('~bot|crawl|spider|slurp|preview|headless|lighthouse|python|curl|wget~i', $_SERVER['HTTP_USER_AGENT'] ?? '');
     if (!$robot && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $slug)) {
         $base = new PDO('sqlite:' . $prive . '/base.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3]);
@@ -66,8 +68,12 @@ if (str_ends_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/a
         if ($deja->rowCount() === 1) {
             $base->prepare('INSERT INTO vues VALUES (?, ?, 1) ON CONFLICT (slug, jour) DO UPDATE SET n = n + 1')->execute([$slug, gmdate('Y-m-d')]);
             if (random_int(1, 100) === 1) $base->prepare('DELETE FROM vus WHERE quand < ?')->execute([time() - 86400]);
+            $etat = 'comptee';
+        } else {
+            $etat = 'deja-comptee-aujourd-hui';
         }
     }
+    header('X-Agora-Vue: ' . $etat);
     http_response_code(204);
     exit;
 }
