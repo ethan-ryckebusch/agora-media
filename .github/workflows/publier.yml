@@ -11,7 +11,7 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "17 4 * * *"   # chaque nuit : dernières vidéos YouTube du carrousel
+    - cron: "17 4,16 * * *"   # deux fois par jour : vidéos YouTube, et balises Google Actualités à jour
 
 permissions:
   contents: read
@@ -69,3 +69,11 @@ jobs:
     steps:
       - id: deploiement
         uses: actions/deploy-pages@v4
+
+      - name: Signaler les nouveaux articles à Google (WebSub)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: >
+          curl -sS --retry 2 -o /dev/null -w '%{http_code}\n' -d 'hub.mode=publish'
+          --data-urlencode 'hub.url=https://agora-media.fr/blog-feed.xml'
+          https://pubsubhubbub.appspot.com/

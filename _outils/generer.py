@@ -263,7 +263,7 @@ def page_article(a, articles, gabarit):
     lignes = [
         '    <p class="article__meta">',
         f'      <span>{a["auteurs_affiches"]}</span>',
-        f'      <span>{a["date_affichee"]}</span>',
+        f'      <span><time datetime="{a["publication"]}">{a["date_affichee"]}</time></span>',
         f'      <span>{a["temps_lecture"]}</span>',
         "    </p>",
         "",
@@ -271,7 +271,7 @@ def page_article(a, articles, gabarit):
         "",
     ]
     if a.get("maj_affichee"):
-        lignes += [f'    <p class="article__updated">Dernière mise à jour : {a["maj_affichee"]}</p>', ""]
+        lignes += [f'    <p class="article__updated">Dernière mise à jour : <time datetime="{a["modification"]}">{a["maj_affichee"]}</time></p>', ""]
     lignes += [
         '    <div class="article__body">',
         corps_article(a),

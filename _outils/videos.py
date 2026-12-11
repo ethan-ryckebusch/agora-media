@@ -54,10 +54,28 @@ def videos_des_articles():
     return ids
 
 
+def dates_des_videos():
+    """Date de mise en ligne des vidéos intégrées aux articles, demandée par Google."""
+    fichier = DOSSIER / "infos.json"
+    infos = json.loads(fichier.read_text(encoding="utf-8")) if fichier.exists() else {}
+    for ident in videos_des_articles() - set(infos):
+        try:
+            q = urllib.request.Request(f"https://www.youtube.com/watch?v={ident}",
+                                       headers={"User-Agent": "Mozilla/5.0", "Cookie": "SOCS=CAI"})
+            page = urllib.request.urlopen(q, timeout=20).read(5_000_000).decode("utf-8", "replace")
+            d = re.search(r'"(?:uploadDate|publishDate)":"(\d{4}-\d\d-\d\dT[0-9:+-]{8,14})"', page)
+            if d:
+                infos[ident] = d[1]
+        except Exception as err:
+            print(f"Date de la vidéo {ident} inconnue : {err}")
+    fichier.write_text(json.dumps(infos, indent=1) + "\n", encoding="utf-8")
+
+
 def main():
     DOSSIER.mkdir(parents=True, exist_ok=True)
     for ident in videos_des_articles():
         vignette_ok(ident)
+    dates_des_videos()
     flux = ET.fromstring(telecharger(f"https://www.youtube.com/feeds/videos.xml?channel_id={CHAINE}"))
     videos = []
     for e in flux.findall("a:entry", NS)[:MAXIMUM]:

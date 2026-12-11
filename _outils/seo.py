@@ -100,7 +100,8 @@ def chemin_de(fichier):
 
 
 def texte(fragment):
-    t = re.sub(r"<[^>]+>", " ", fragment)
+    t = re.sub(r"</?(?:strong|em|a|b|i|span|time)\b[^>]*>", "", fragment)   # balises de style : pas d'espace ajoutée
+    t = re.sub(r"<[^>]+>", " ", t)
     return re.sub(r"\s+", " ", html.unescape(t)).strip()
 
 
@@ -109,6 +110,19 @@ def couper(t, n):
         return t
     t = t[: n - 1].rsplit(" ", 1)[0].rstrip(" ,;:.–-")
     return t + "…"
+
+
+def resumer(t, n):
+    """Description courte : des phrases entières si possible, sinon coupée proprement."""
+    if len(t) <= n:
+        return t
+    phrases = re.findall(r".+?[.!?…](?=\s|$)", t)
+    garde = ""
+    for p in phrases:
+        if len(garde) + len(p) > n:
+            break
+        garde += p
+    return garde.strip() if len(garde) >= 80 else couper(t, n)
 
 
 def attr(v):
@@ -194,6 +208,75 @@ def image_partage(source):
     return "/" + dest.relative_to(RACINE).as_posix(), w, h
 
 
+FORMATS = {"16x9": (16, 9), "4x3": (4, 3), "1x1": (1, 1)}
+
+
+def images_google(source):
+    """Image d'un article dans les trois formats demandés par Google (16:9, 4:3, 1:1), en
+    1200 px de large si l'original le permet : condition pour les grandes vignettes de
+    Discover et d'Actualités. Renvoie [(adresse, largeur, hauteur)…], le 16:9 en premier."""
+    from PIL import Image
+
+    base = RACINE / image_partage(source)[0].lstrip("/")
+    original = RACINE / source.lstrip("/")
+    sorties = []
+    im = None
+    for nom, (a, b) in FORMATS.items():
+        dest = RACINE / "assets/img/partage/google" / f"{base.stem}-{nom}.jpg"
+        if not dest.exists() or dest.stat().st_mtime < original.stat().st_mtime:
+            if im is None:
+                im = Image.open(original)
+                if im.mode != "RGB":
+                    im = im.convert("RGBA")
+                    fond = Image.new("RGB", im.size, (255, 248, 238))
+                    fond.paste(im, mask=im.split()[-1])
+                    im = fond
+            w, h = im.size
+            lw, lh = (w, round(w * b / a)) if w * b <= h * a else (round(h * a / b), h)
+            x, y = (w - lw) // 2, round((h - lh) * 0.25)   # un peu plus haut que le centre : visages
+            coupe = im.crop((x, y, x + lw, y + lh))
+            # agrandi jusqu'à 1200 px seulement si l'original s'en approche assez pour rester net
+            cible = 1200 if lw >= 760 else lw
+            if cible != lw:
+                coupe = coupe.resize((cible, round(cible * b / a)), Image.LANCZOS)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            coupe.save(dest, "JPEG", quality=86, optimize=True, progressive=True)
+        sorties.append(("/" + dest.relative_to(RACINE).as_posix(), *Image.open(dest).size))
+    return sorties
+
+
+def dimensions_images(src):
+    """Largeur et hauteur des images du texte : la page ne saute plus pendant le chargement."""
+    from PIL import Image
+
+    def remplace(m):
+        tag = m.group(0)
+        s = re.search(r'src="\.\./([^"]+)"', tag)
+        if " width=" in tag or not s or s.group(1).startswith("assets/videos/"):
+            return tag
+        try:
+            w, h = Image.open(RACINE / html.unescape(urllib.parse.unquote(s.group(1)))).size
+        except Exception:
+            return tag
+        return tag.replace("<img ", f'<img width="{w}" height="{h}" ', 1)
+
+    return re.sub(r'(?s)<div class="article__body">.*?<ul class="article__tags">',
+                  lambda z: re.sub(r"<img [^>]*>", remplace, z.group(0)), src, count=1)
+
+
+def video(v):
+    """Données structurées de la vidéo intégrée (si sa date de mise en ligne est connue)."""
+    infos = RACINE / "assets/videos/infos.json"
+    date = json.loads(infos.read_text(encoding="utf-8")).get(v["id"]) if infos.exists() else None
+    if not date or not (RACINE / f"assets/videos/{v['id']}.jpg").exists():
+        return None
+    titre = texte(v["titre"])
+    return {"@type": "VideoObject", "name": titre, "description": f"{titre} La réponse en vidéo, par {NOM}.",
+            "thumbnailUrl": [f"{BASE}/assets/videos/{v['id']}.jpg"], "uploadDate": date,
+            "embedUrl": f"https://www.youtube.com/embed/{v['id']}", "inLanguage": "fr-FR",
+            "publisher": {"@id": BASE + "/#organisation"}}
+
+
 def image_defaut():
     from PIL import Image
 
@@ -255,8 +338,11 @@ def analyser_article(fichier, dates, couvertures):
         maintenant = datetime.now(timezone.utc).isoformat(timespec="seconds")
         dates[slug] = {"publication": maintenant, "modification": maintenant}
         print(f"  nouvel article daté d'aujourd'hui : {slug}")
+    donnees = donnees_articles().get(slug, {})
+    chapo = texte(donnees.get("chapo") or "")
     return {
         "fichier": fichier, "slug": slug, "titre": titre, "intro": intro,
+        "resume": chapo if len(chapo) >= 60 else intro, "video": donnees.get("video"),
         "rubriques": rubriques, "rubrique_slug": rubrique_slug, "auteurs": auteurs,
         "tags": tags, "couverture": couvertures.get(slug),
         "publication": lire_date(dates[slug]["publication"]),
@@ -363,11 +449,13 @@ def traiter_page(fichier, articles, par_slug):
 
     if dans_article:
         a = par_slug[nom]
-        description = couper(a["intro"], 158)
+        description = resumer(a["resume"], 158)
         og_titre = a["titre"]
         og_type = "article"
+        formats = [image]
         if a["couverture"]:
-            image = image_partage(a["couverture"])
+            formats = images_google(a["couverture"])
+            image = formats[0]
         extra += [
             f'<meta property="article:published_time" content="{iso(a["publication"])}">',
             f'<meta property="article:modified_time" content="{iso(a["modification"])}">',
@@ -376,15 +464,14 @@ def traiter_page(fichier, articles, par_slug):
             *[f'<meta property="article:tag" content="{attr(t)}">' for t in a["tags"]],
             f'<meta name="author" content="{attr(", ".join(AUTEURS[s]["nom"] for s in a["auteurs"]))}">',
         ]
-        img_abs = url(image[0])
         donnees = [
             {
                 "@type": "NewsArticle",
                 "@id": url(chemin) + "#article",
                 "mainEntityOfPage": {"@type": "WebPage", "@id": url(chemin)},
                 "headline": a["titre"][:110],
-                "description": couper(a["intro"], 300),
-                "image": [{"@type": "ImageObject", "url": img_abs, "width": image[1], "height": image[2]}],
+                "description": resumer(a["resume"], 300),
+                "image": [{"@type": "ImageObject", "url": url(p), "width": w, "height": h} for p, w, h in formats],
                 "datePublished": iso(a["publication"]),
                 "dateModified": iso(a["modification"]),
                 "author": [personne(s) for s in a["auteurs"]],
@@ -395,6 +482,7 @@ def traiter_page(fichier, articles, par_slug):
                 "isAccessibleForFree": True,
             },
             organisation(),
+            *([video(a["video"])] if a["video"] and video(a["video"]) else []),
             fil(("Accueil", "/"),
                 *([(RUBRIQUES[a["rubrique_slug"]], "/" + a["rubrique_slug"])] if a["rubrique_slug"] else []),
                 (a["titre"], chemin)),
@@ -446,6 +534,8 @@ def traiter_page(fichier, articles, par_slug):
     src = ecrire_head(src, bloc)
     src = nettoyer_liens(src, dans_article)
     src = images_paresseuses(src)
+    if dans_article:
+        src = dimensions_images(src)
     fichier.write_text(src, encoding="utf-8")
     return nom not in NOINDEX, chemin
 
@@ -466,18 +556,31 @@ def sitemap(pages, articles):
     """Un seul sitemap : toutes les pages, avec les balises Google Actualités pour les
     articles des 2 derniers jours (un sitemap d'actualités séparé serait souvent vide,
     ce que Google signale comme une erreur)."""
-    limite = datetime.now(timezone.utc) - timedelta(days=2)
+    # Google n'accepte ces balises que 48 h. Le site est régénéré toutes les 12 h : en les
+    # retirant dès 36 h, on ne dépasse jamais la limite.
+    limite = datetime.now(timezone.utc) - timedelta(hours=36)
     recents = {"/article/" + a["slug"]: a for a in articles if a["publication"] >= limite}
-    derniere = max(a["modification"] for a in articles)
+    def recent(filtre=lambda a: True):
+        return max((a["modification"] for a in articles if filtre(a)), default=None)
+    une = {s for s, d in donnees_articles().items() if d.get("a_la_une")}
     mod = {"/article/" + a["slug"]: a["modification"] for a in articles}
     lignes = ['<?xml version="1.0" encoding="UTF-8"?>',
               '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"',
               '        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">']
     for c in sorted(pages, key=lambda c: (c != "/", c.startswith("/article/"), c)):
-        d = mod.get(c) or (derniere if c in ("/",) or c.lstrip("/") in RUBRIQUES
-                           or c.lstrip("/") in AUTEURS or c in ("/à-la-une", "/tous-les-articles") else None)
+        nom = c.lstrip("/")
+        # date exacte : celle du dernier article affiché sur la page
+        d = mod.get(c)
+        if c in ("/", "/tous-les-articles"):
+            d = recent()
+        elif c == "/à-la-une":
+            d = recent(lambda a: a["slug"] in une)
+        elif nom in RUBRIQUES:
+            d = recent(lambda a: RUBRIQUES[nom] in a["rubriques"])
+        elif nom in AUTEURS:
+            d = recent(lambda a: nom in a["auteurs"])
         lignes.append(f"  <url>\n    <loc>{url(c)}</loc>" +
-                      (f"\n    <lastmod>{d.date().isoformat()}</lastmod>" if d else "") +
+                      (f"\n    <lastmod>{iso(d)}</lastmod>" if d else "") +
                       (balises_news(recents[c]) if c in recents else "") + "\n  </url>")
     lignes.append("</urlset>\n")
     (RACINE / "sitemap.xml").write_text("\n".join(lignes), encoding="utf-8")
@@ -507,6 +610,7 @@ def flux_rss(articles):
     <title>{NOM} — {SLOGAN}</title>
     <link>{BASE}/</link>
     <atom:link href="{BASE}/blog-feed.xml" rel="self" type="application/rss+xml"/>
+    <atom:link href="https://pubsubhubbub.appspot.com/" rel="hub"/>
     <description>Agora analyse et décrypte l’actualité politique sans parti pris.</description>
     <language>fr-FR</language>
     <lastBuildDate>{format_datetime(derniere)}</lastBuildDate>
