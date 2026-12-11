@@ -78,6 +78,7 @@
         if (msg) { err.textContent = msg; return; }
         fermer({ ok: true, valeurs: valeurs });
       } },
+        h('button', { type: 'button', class: 'r-dialogue__fermer', 'aria-label': 'Fermer', onclick: function () { fermer({ ok: false }); } }, '×'),
         h('h2', { class: 'r-dialogue__titre', id: 'r-dialogue-titre', text: o.titre }),
         o.texte ? h('p', { class: 'r-dialogue__texte', text: o.texte }) : null,
         (o.champs || []).map(function (c) {

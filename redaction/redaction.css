@@ -325,7 +325,13 @@ p { margin: 0; }
   box-shadow: 0 20px 60px rgba(0, 0, 0, .3);
 }
 .r-dialogue::backdrop { background: rgba(26, 26, 26, .45); backdrop-filter: blur(2px); }
-.r-dialogue__titre { font-size: 24px; color: var(--orange); }
+.r-dialogue__fermer {
+  position: absolute; top: 14px; right: 16px; width: 36px; height: 36px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--gris); font: 400 26px/1 var(--font-body); cursor: pointer;
+}
+.r-dialogue__fermer:hover { background: var(--cream); color: var(--ink); }
+.r-dialogue__fermer:focus-visible { outline: 3px solid var(--teal); outline-offset: 1px; }
+.r-dialogue__titre { padding-right: 34px; font-size: 24px; color: var(--orange); }
 .r-dialogue__texte { margin: 10px 0 4px; color: var(--gris); }
 .r-dialogue form { display: grid; gap: 14px; }
 .r-btn--danger { background: var(--rouge); }

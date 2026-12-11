@@ -1248,7 +1248,27 @@ p { margin: 0; }
   border: 2px solid var(--orange);
 }
 
+.cookies--video { z-index: 101; }
+.cookies__inner { position: relative; }
+.cookies__fermer {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  font: 400 26px/1 var(--font-body);
+  cursor: pointer;
+}
+.cookies__fermer:hover { background: rgba(0, 0, 0, .07); }
+.cookies__fermer:focus-visible { outline: 3px solid var(--ink); outline-offset: 1px; }
+
 .cookies__titre {
+  padding-right: 34px;
   font-family: var(--font-title);
   font-weight: 800;
   font-size: 20px;

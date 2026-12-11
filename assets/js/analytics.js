@@ -18,14 +18,19 @@
   function lireChoix() {
     try {
       var c = JSON.parse(localStorage.getItem(CLE));
+      /* Un « oui » donné avant que YouTube soit annoncé (version 2) est redemandé. */
+      if (c && c.choix === 'oui' && c.version !== 2) return null;
       if (c && (c.choix === 'oui' || c.choix === 'non') && Date.now() - c.date < DUREE_CHOIX) return c.choix;
     } catch (e) {}
     return null;
   }
 
   function enregistrer(choix) {
-    try { localStorage.setItem(CLE, JSON.stringify({ choix: choix, date: Date.now() })); } catch (e) {}
+    try { localStorage.setItem(CLE, JSON.stringify({ choix: choix, date: Date.now(), version: 2 })); } catch (e) {}
   }
+
+  /* Utilisé par le carrousel vidéo (site.js) : accepter les cookies vaut accord pour YouTube. */
+  window.agoraConsentement = lireChoix;
 
   var gaCharge = false;
   function chargerAnalytics() {
@@ -70,7 +75,7 @@
     } else {
       effacerCookiesGA();
       try { localStorage.removeItem('agora-youtube'); } catch (e) {}   // accord YouTube retiré aussi
-      if (avant === 'oui' && gaCharge) location.reload();   // décharge GA déjà actif
+      if ((avant === 'oui' && gaCharge) || document.querySelector('.shorts__player')) location.reload();   // décharge GA et YouTube
     }
   }
 
@@ -83,9 +88,11 @@
     banniere.setAttribute('aria-labelledby', 'cookies-titre');
     banniere.innerHTML =
       '<div class="cookies__inner">' +
+        '<button type="button" class="cookies__fermer" aria-label="' + (lireChoix() ? 'Fermer' : 'Fermer et refuser') + '">×</button>' +
         '<p class="cookies__titre" id="cookies-titre">Des cookies pour mieux vous connaître ?</p>' +
         '<p class="cookies__texte">Avec votre accord, nous utilisons Google Analytics pour mesurer ' +
-        'l’audience du site et savoir quels contenus vous intéressent. Aucune publicité, aucune revente. ' +
+        'l’audience du site, et YouTube (Google) pour lire nos vidéos directement ici. ' +
+        (lireChoix() ? '' : 'Fermer cette fenêtre revient à refuser. ') +
         'Vous pouvez changer d’avis à tout moment via « Gestion des cookies » en bas de page. ' +
         '<a href="/politique-confidentialité">Politique de confidentialité</a></p>' +
         '<div class="cookies__actions">' +
@@ -96,6 +103,10 @@
     banniere.addEventListener('click', function (e) {
       var b = e.target.closest('[data-choix]');
       if (b) decider(b.getAttribute('data-choix'));
+      else if (e.target.closest('.cookies__fermer')) {
+        if (lireChoix()) fermer();        // rouverte via « Gestion des cookies » : rien ne change
+        else decider('non');
+      }
     });
     document.body.appendChild(banniere);
   }

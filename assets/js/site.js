@@ -71,10 +71,12 @@
     }).join('');
   }
 
-  /* Accord du visiteur pour YouTube : demandé une fois, retenu 6 mois, retiré par
-     « Gestion des cookies » > Refuser (voir analytics.js). */
+  /* Accord du visiteur pour YouTube : donné avec les cookies (analytics.js). S'il ne les a
+     pas acceptés, on le redemande pour les vidéos seulement ; ce choix est retenu 6 mois
+     et retiré par « Gestion des cookies » > Refuser. */
   var CLE_YOUTUBE = 'agora-youtube';
   function youtubeAccepte() {
+    if (window.agoraConsentement && window.agoraConsentement() === 'oui') return true;
     try { return Date.now() - Number(localStorage.getItem(CLE_YOUTUBE)) < 1000 * 60 * 60 * 24 * 182; } catch (e) { return false; }
   }
   function demanderYoutube(lire, annuler) {
@@ -87,6 +89,7 @@
     boite.setAttribute('aria-labelledby', 'video-titre');
     boite.innerHTML =
       '<div class="cookies__inner">' +
+        '<button type="button" class="cookies__fermer" data-video="non" aria-label="Fermer sans lire la vidéo">×</button>' +
         '<p class="cookies__titre" id="video-titre">Lire cette vidéo sur YouTube ?</p>' +
         '<p class="cookies__texte">La vidéo est hébergée par YouTube (Google). En la lisant, vous acceptez que Google ' +
         'reçoive votre adresse IP et puisse déposer des cookies. Votre choix est retenu 6 mois ; vous pouvez le retirer ' +
@@ -109,7 +112,7 @@
     });
     boite.addEventListener('keydown', function (e) { if (e.key === 'Escape') fermer(false); });
     document.body.appendChild(boite);
-    boite.querySelector('button').focus();
+    boite.querySelector('.cookies__btn').focus();
   }
 
   var enAttente = false;   // question affichée : on fige le défilement
