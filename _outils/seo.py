@@ -12,7 +12,7 @@ touche JAMAIS au texte visible des pages. Il :
   2. écrit dans le <head> de chaque page un bloc balisé <!-- seo:debut --> … <!-- seo:fin -->
      (description, canonique, Open Graph, Twitter, données structurées JSON-LD) ;
   3. ajoute loading="lazy" aux images situées sous la ligne de flottaison ;
-  4. régénère sitemap.xml, sitemap-news.xml, blog-feed.xml (flux RSS) ;
+  4. régénère sitemap.xml (Google Actualités compris), blog-feed.xml (flux RSS) ;
   5. régénère les pages de redirection des anciennes adresses Wix ;
   6. crée les images de partage JPEG (assets/img/partage/).
 
@@ -445,37 +445,35 @@ def traiter_page(fichier, articles, par_slug):
 
 # ------------------------------------------------------- fichiers générés
 
-def sitemap(pages, articles):
-    derniere = max(a["modification"] for a in articles)
-    mod = {"/article/" + a["slug"]: a["modification"] for a in articles}
-    lignes = ['<?xml version="1.0" encoding="UTF-8"?>',
-              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-    for c in sorted(pages, key=lambda c: (c != "/", c.startswith("/article/"), c)):
-        d = mod.get(c) or (derniere if c in ("/",) or c.lstrip("/") in RUBRIQUES
-                           or c.lstrip("/") in AUTEURS or c in ("/à-la-une", "/tous-les-articles") else None)
-        lignes.append(f"  <url>\n    <loc>{url(c)}</loc>" +
-                      (f"\n    <lastmod>{d.date().isoformat()}</lastmod>" if d else "") + "\n  </url>")
-    lignes.append("</urlset>\n")
-    (RACINE / "sitemap.xml").write_text("\n".join(lignes), encoding="utf-8")
-
-
-def sitemap_news(articles):
-    """Google Actualités : uniquement les articles des 2 derniers jours."""
-    limite = datetime.now(timezone.utc) - timedelta(days=2)
-    recents = [a for a in articles if a["publication"] >= limite]
-    lignes = ['<?xml version="1.0" encoding="UTF-8"?>',
-              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"',
-              '        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">']
-    for a in recents:
-        lignes.append(
-            f"  <url>\n    <loc>{url('/article/' + a['slug'])}</loc>\n    <news:news>\n"
+def balises_news(a):
+    """Informations Google Actualités d'un article récent."""
+    return (f"\n    <news:news>\n"
             f"      <news:publication>\n        <news:name>{NOM}</news:name>\n"
             f"        <news:language>fr</news:language>\n      </news:publication>\n"
             f"      <news:publication_date>{iso(a['publication'])}</news:publication_date>\n"
             f"      <news:title>{html.escape(a['titre'], quote=False)}</news:title>\n"
-            f"    </news:news>\n  </url>")
+            f"    </news:news>")
+
+
+def sitemap(pages, articles):
+    """Un seul sitemap : toutes les pages, avec les balises Google Actualités pour les
+    articles des 2 derniers jours (un sitemap d'actualités séparé serait souvent vide,
+    ce que Google signale comme une erreur)."""
+    limite = datetime.now(timezone.utc) - timedelta(days=2)
+    recents = {"/article/" + a["slug"]: a for a in articles if a["publication"] >= limite}
+    derniere = max(a["modification"] for a in articles)
+    mod = {"/article/" + a["slug"]: a["modification"] for a in articles}
+    lignes = ['<?xml version="1.0" encoding="UTF-8"?>',
+              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"',
+              '        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">']
+    for c in sorted(pages, key=lambda c: (c != "/", c.startswith("/article/"), c)):
+        d = mod.get(c) or (derniere if c in ("/",) or c.lstrip("/") in RUBRIQUES
+                           or c.lstrip("/") in AUTEURS or c in ("/à-la-une", "/tous-les-articles") else None)
+        lignes.append(f"  <url>\n    <loc>{url(c)}</loc>" +
+                      (f"\n    <lastmod>{d.date().isoformat()}</lastmod>" if d else "") +
+                      (balises_news(recents[c]) if c in recents else "") + "\n  </url>")
     lignes.append("</urlset>\n")
-    (RACINE / "sitemap-news.xml").write_text("\n".join(lignes), encoding="utf-8")
+    (RACINE / "sitemap.xml").write_text("\n".join(lignes), encoding="utf-8")
     return len(recents)
 
 
@@ -555,12 +553,11 @@ def main():
         if indexable:
             a_indexer.append(chemin)
 
-    sitemap(a_indexer, articles)
-    n = sitemap_news(articles)
+    n = sitemap(a_indexer, articles)
     flux_rss(articles)
     redirections()
     print(f"{len(pages) + len(fichiers_articles)} pages traitées, {len(a_indexer)} dans le sitemap, "
-          f"{n} article(s) dans le sitemap Google Actualités, {len(REDIRECTIONS)} redirections.")
+          f"{n} article(s) signalé(s) à Google Actualités, {len(REDIRECTIONS)} redirections.")
 
 
 if __name__ == "__main__":
