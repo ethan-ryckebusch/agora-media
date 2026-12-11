@@ -671,7 +671,13 @@ $actions = [
         exiger();
         sql('CREATE TABLE IF NOT EXISTS vues (slug TEXT NOT NULL, jour TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (slug, jour))');
         $l = [];
-        foreach (sql('SELECT slug, SUM(n) AS total, MIN(jour) AS depuis FROM vues GROUP BY slug')->fetchAll() as $x) $l[$x['slug']] = ['total' => (int) $x['total'], 'depuis' => $x['depuis']];
+        // vues relevées sur l'ancien site Wix (depuis le 1er novembre 2023), ajoutées au compteur
+        $ancien = json_decode((string) @file_get_contents(__DIR__ . '/vues-ancien-site.json'), true) ?: [];
+        foreach ($ancien as $s => $n) $l[nfc($s)] = ['total' => (int) $n, 'depuis' => '2023-11-01', 'ancien' => (int) $n];
+        foreach (sql('SELECT slug, SUM(n) AS total, MIN(jour) AS depuis FROM vues GROUP BY slug')->fetchAll() as $x) {
+            $a = $l[$x['slug']]['ancien'] ?? 0;
+            $l[$x['slug']] = ['total' => $a + (int) $x['total'], 'depuis' => $a ? '2023-11-01' : $x['depuis'], 'ancien' => $a];
+        }
         return ['vues' => $l];
     },
     'robot-etat' => function () { exiger('admin'); reglages(); return ['actif' => (bool) sql("SELECT 1 FROM reglages WHERE cle = 'robot'")->fetch()]; },

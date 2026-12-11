@@ -723,6 +723,22 @@
         note ? h('div', { class: 'r-ligne__note' }, h('strong', { text: 'Remarque du rédacteur en chef : ' }), note) : null),
       h('div', { class: 'r-actions' }, actions));
   }
+  /* Nombre de lectures d'un article publié, avec une icône d'œil vectorielle. */
+  function compteurVues(v) {
+    var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('class', 'r-vues__icone');
+    [['path', 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'], ['circle', null]].forEach(function (f) {
+      var e = document.createElementNS(ns, f[0]);
+      if (f[1]) e.setAttribute('d', f[1]); else { e.setAttribute('cx', '12'); e.setAttribute('cy', '12'); e.setAttribute('r', '3'); }
+      svg.appendChild(e);
+    });
+    var total = (v && v.total) || 0;
+    var titre = !v ? 'Aucune lecture comptée pour l’instant'
+      : 'Lectures depuis le ' + dateFr(v.depuis) + (v.ancien ? ', dont ' + v.ancien.toLocaleString('fr-FR') + ' sur l’ancien site' : '');
+    var el = h('span', { class: 'r-vues', title: titre, 'aria-label': total + ' lectures' }, total.toLocaleString('fr-FR'));
+    el.insertBefore(svg, el.firstChild);
+    return el;
+  }
   function texteBrut(html) { var d = new DOMParser().parseFromString('<body>' + (html || '') + '</body>', 'text/html'); return d.body.textContent; }
   function urlImage(chemin) { return chemin ? new URL('../' + chemin, location.href).href : null; }
 
@@ -755,10 +771,9 @@
         publies.length ? h('div', { class: 'r-liste' }, publies.map(function (a) {
           var dep = a.publie === false;
           return ligne(urlImage(a.image), texteBrut(a.titre),
-            [(a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (a.date_affichee || dateFr(a.publication)) + ' · ',
-              h('span', { class: 'r-vues', title: vues[a.slug] ? 'Lectures comptées depuis le ' + dateFr(vues[a.slug].depuis) : 'Aucune lecture comptée pour l’instant' }, '👁 ' + ((vues[a.slug] || {}).total || 0).toLocaleString('fr-FR'))],
+            (a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (/\d{4}/.test(a.date_affichee || '') ? a.date_affichee : dateFr(a.publication)),
             dep ? { cle: 'depublie', texte: 'Dépublié' } : { cle: 'publie', texte: 'En ligne' },
-            [dep ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
+            [compteurVues(vues[a.slug]), dep ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
               h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier'),
               estChef() ? boutonVisibilite(a) : null,
               estChef() && dep ? boutonSupprimerDefinitif(a) : null]);

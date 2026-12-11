@@ -370,5 +370,6 @@ p { margin: 0; }
 .r-fiche summary { cursor: pointer; }
 .r-fiche__texte { white-space: pre-wrap; line-height: 1.55; }
 
-/* Nombre de lectures d’un article publié */
-.r-vues { white-space: nowrap; font-weight: 600; }
+/* Nombre de lectures d’un article publié : à droite, juste avant les boutons */
+.r-vues { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; color: var(--gris); font-size: 14px; font-weight: 700; white-space: nowrap; }
+.r-vues__icone { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
