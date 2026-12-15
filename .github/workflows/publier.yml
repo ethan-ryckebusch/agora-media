@@ -61,6 +61,7 @@ jobs:
     needs: verifier
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -77,3 +78,13 @@ jobs:
           curl -sS --retry 2 -o /dev/null -w '%{http_code}\n' -d 'hub.mode=publish'
           --data-urlencode 'hub.url=https://agora-media.fr/blog-feed.xml'
           https://pubsubhubbub.appspot.com/
+
+      - name: Récupérer les outils
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: actions/checkout@v4
+
+      - name: Signaler les pages récentes à Bing et aux autres moteurs (IndexNow)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: python3 _outils/indexnow.py

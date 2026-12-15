@@ -130,6 +130,13 @@ def date_fr(iso, avec_annee=True):
     return f"{d.day} {MOIS[d.month - 1]}" + (f" {d.year}" if avec_annee else "")
 
 
+def heure_fr(iso):
+    """« à 14 h 17 » : Google Actualités demande une heure visible sur l'article.
+    Les anciens articles enregistrés à minuit pile n'ont pas d'heure connue : rien."""
+    d = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(PARIS)
+    return f" à {d.hour} h {d.minute:02d}" if d.hour or d.minute else ""
+
+
 def texte(v):
     """Champ de texte : aucune balise acceptée."""
     v = re.sub(r"<[^>]*>", "", str(v))
@@ -317,7 +324,7 @@ def page_article(a, articles, gabarit, ensuite):
     lignes = [
         '    <p class="article__meta">',
         f'      <span>{a["auteurs_affiches"]}</span>',
-        f'      <span><time datetime="{a["publication"]}">{a["date_affichee"]}</time></span>',
+        f'      <span><time datetime="{a["publication"]}">{a["date_affichee"]}{heure_fr(a["publication"])}</time></span>',
         f'      <span>{a["temps_lecture"]}</span>',
         "    </p>",
         "",
