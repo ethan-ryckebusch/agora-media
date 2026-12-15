@@ -652,6 +652,7 @@ p { margin: 0; }
   display: block;
   width: 600px;
   max-width: 100%;
+  height: auto;   /* garde les proportions quand l'écran est plus étroit */
   margin: 0 auto;
 }
 
@@ -1217,7 +1218,7 @@ a.pagination__lien:hover { color: var(--orange); }
 
 @media (max-width: 1080px) {
   .nav-toggle { display: block; }
-  .site-header__inner { flex-wrap: wrap; min-height: 76px; }
+  .site-header__inner { flex-wrap: wrap; min-height: 76px; padding-block: 10px; }
   .site-nav {
     order: 3;
     flex-basis: 100%;
@@ -1232,7 +1233,9 @@ a.pagination__lien:hover { color: var(--orange); }
     padding-bottom: 16px;
   }
   .site-nav__link { padding: 10px 0; }
-  .site-header .btn--cream { order: 2; }
+  /* « À propos » se place entre le logo et le bouton du menu */
+  .site-header .btn--cream { order: 1; margin-left: auto; }
+  .nav-toggle { order: 2; margin-left: 0; margin-right: -10px; }
 }
 
 @media (max-width: 1024px) {
@@ -1247,6 +1250,11 @@ a.pagination__lien:hover { color: var(--orange); }
 }
 
 @media (max-width: 640px) {
+  .site-header__inner { column-gap: 10px; }
+  .site-logo img { width: clamp(116px, 38vw, 168px); }
+  .site-header .btn--cream { margin-inline: auto; padding: 5px clamp(12px, 4.5vw, 22px); font-size: 16px; }
+  .page-intro { padding-top: 32px; }
+  .page-intro__title { margin-top: 36px; }
   .hero__title { font-size: 42px; }
   .hero__lead { font-size: 20px; }
   .hero__card { padding: 28px 24px 0; border-radius: 36px; }
@@ -1272,6 +1280,13 @@ a.pagination__lien:hover { color: var(--orange); }
   .legal__title { font-size: 34px; }
   .contact-block { padding: 40px 24px; }
   .contact-block__title { font-size: 34px; }
+}
+
+/* Très petits téléphones : le logo, « À propos » et le menu restent sur une ligne */
+@media (max-width: 359px) {
+  .site-header__inner { column-gap: 6px; }
+  .site-logo img { width: 108px; }
+  .site-header .btn--cream { padding-inline: 10px; font-size: 15px; }
 }
 
 /* ========================================================= Page 404 */
