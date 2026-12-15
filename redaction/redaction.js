@@ -1242,7 +1242,7 @@
         h('p', { class: 'r-sous-titre', text: 'Les articles envoyés par l’équipe. Rien n’est en ligne tant que tu n’as pas cliqué sur « Publier ».' }),
         prs.length ? h('div', { class: 'r-liste' }, prs.map(function (p) {
           var a = p.article || {};
-          var st = p.type === 'equipe' ? { cle: 'relecture', texte: /^redaction\/questions-/.test(p.branche) ? 'Questions' : 'Équipe' } : statutProposition(p);
+          var st = p.type === 'equipe' ? { cle: 'relecture', texte: /^redaction\/questions-/.test(p.branche) ? 'FAQ' : 'Équipe' } : statutProposition(p);
           return ligne(urlImage(a.image), p.type === 'equipe' ? p.pr.title : texteBrut(a.titre),
             (p.type === 'equipe' ? '' : (a.fiche_relecture ? 'Proposé par le robot' : nomsAuteurs(a.auteurs)) + ' · ') + 'envoyé le ' + dateFr(p.pr.created_at) + (p.type === 'article' && !a.image ? ' · photo à ajouter' : ''),
             st, h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire'));
@@ -1359,7 +1359,7 @@
   function vueQuestions(cle) {
     if (!estChef()) { location.hash = '#/'; return; }
     var rubrique = PAGES_QUESTIONS[cle] ? cle : Object.keys(PAGES_QUESTIONS)[0];
-    afficher(h('p', { class: 'r-chargement', text: 'Chargement des questions…' }));
+    afficher(h('p', { class: 'r-chargement', text: 'Chargement de la FAQ…' }));
     Promise.all([lireJSON(FICHIER_QUESTIONS), chargerArticles()]).then(function (r) {
       var initial = r[0][rubrique], articles = r[1].filter(function (a) { return a.publie !== false; });
       var depart = JSON.stringify(initial);
@@ -1378,21 +1378,14 @@
           article: suivre(h('select', null, h('option', { value: '' }, 'Aucun article'), Object.keys(RUBRIQUES).map(function (k) {
             var l = articles.filter(function (a) { return a.rubrique === k; });
             return l.length ? h('optgroup', { label: RUBRIQUES[k] }, l.map(function (a) { return h('option', { value: a.slug, selected: a.slug === q.article }, texteBrut(a.titre)); })) : null;
-          }))),
-          source: suivre(h('input', { type: 'url', maxlength: '400', value: q.source || '', placeholder: 'https://…' })),
-          relire: suivre(h('input', { type: 'date', value: q.relire || '' }))
+          })))
         };
         b.reponse.value = q.reponse || '';
-        var enRetard = q.relire && q.relire <= new Date().toISOString().slice(0, 10);
         b.element = h('div', { class: 'r-carte' },
           h('h2', { class: 'r-section-titre u-mt0', text: 'Question ' + (i + 1) }),
-          enRetard ? h('div', { class: 'r-alerte u-mb12', text: 'Cette réponse est à relire : est-elle toujours exacte ?' }) : null,
           champ('Question', b.question, 'Comme les gens la tapent dans Google. Laisse vide pour ne pas afficher cette question.'),
           h('div', { class: 'u-mt18' }, champ('Réponse', b.reponse, 'Deux ou trois phrases simples et neutres, 500 caractères maximum.')),
-          h('div', { class: 'u-mt18' }, champ('Article pour aller plus loin', b.article)),
-          h('div', { class: 'r-grille u-mt18' },
-            champ('Source (non affichée sur le site)', b.source, 'Pour vérifier la réponse plus tard.'),
-            champ('À relire à partir du (facultatif)', b.relire, 'Pour une réponse liée à l’actualité : un rappel s’affichera ici à cette date.')));
+          h('div', { class: 'u-mt18' }, champ('Article pour aller plus loin', b.article)));
         return b;
       }
 
@@ -1404,12 +1397,14 @@
         vider(err);
         var erreurs = [], questions = [];
         blocs.forEach(function (b, i) {
-          var q = { question: b.question.value.trim(), reponse: b.reponse.value.trim(), article: b.article.value, source: b.source.value.trim(), relire: b.relire.value };
+          var q = { question: b.question.value.trim(), reponse: b.reponse.value.trim(), article: b.article.value };
           if (!q.question && !q.reponse) return;
           if (!q.question) erreurs.push('Question ' + (i + 1) + ' : écris la question.');
           if (!q.reponse) erreurs.push('Question ' + (i + 1) + ' : écris la réponse.');
           if (/[<>]/.test(q.question + q.reponse)) erreurs.push('Question ' + (i + 1) + ' : les signes < et > ne sont pas acceptés.');
-          if (q.source && !/^https:\/\/[^\s<>"]+$/.test(q.source)) erreurs.push('Question ' + (i + 1) + ' : l’adresse de la source doit commencer par https://.');
+          /* la source notée pour une réponse est gardée tant que celle-ci ne change pas */
+          var avant = initial.questions.filter(function (x) { return x.question === q.question && x.reponse === q.reponse; })[0] || {};
+          q.source = avant.source || ''; q.relire = avant.relire || '';
           questions.push(q);
         });
         if (/[<>]/.test(intro.value)) erreurs.push('Introduction : les signes < et > ne sont pas acceptés.');
@@ -1430,16 +1425,16 @@
           occupe(bouton, lireJSON(FICHIER_QUESTIONS).then(function (actuel) {
             if (JSON.stringify(actuel[rubrique]) !== depart) throw new Error('Quelqu’un vient de modifier cette rubrique. Copie tes textes, recharge la page, puis recommence.');
             actuel[rubrique] = nouveau;
-            return commit(branche, [{ chemin: FICHIER_QUESTIONS, contenu: JSON.stringify(actuel, null, 1) + '\n' }], 'Questions : ' + PAGES_QUESTIONS[rubrique] + '\n\nModifié par ' + session.nom + '.');
+            return commit(branche, [{ chemin: FICHIER_QUESTIONS, contenu: JSON.stringify(actuel, null, 1) + '\n' }], 'FAQ : ' + PAGES_QUESTIONS[rubrique] + '\n\nModifié par ' + session.nom + '.');
           }).then(function () {
             envoyee = true;
-            return proposer(branche, 'Questions : ' + PAGES_QUESTIONS[rubrique]);
+            return proposer(branche, 'FAQ : ' + PAGES_QUESTIONS[rubrique]);
           }).then(function (pr) {
             return publier({ type: 'questions', pr: pr, branche: branche }, function (m) { etat.textContent = m; });
           }).then(function () {
             window.onbeforeunload = null;
-            toast('Questions publiées ✔ (1 à 2 minutes)');
-            if (location.hash === '#/questions/' + encodeURIComponent(rubrique) || location.hash === '#/questions') vueQuestions(rubrique);
+            toast('FAQ publiée ✔ (1 à 2 minutes)');
+            if (location.hash === '#/faq/' + encodeURIComponent(rubrique) || location.hash === '#/faq') vueQuestions(rubrique);
           }).catch(function (e) {
             etat.textContent = '';
             toast(e.message, true);
@@ -1450,10 +1445,10 @@
       }
 
       afficher(
-        h('h1', { class: 'r-titre-page', text: 'Questions des rubriques' }),
-        h('p', { class: 'r-sous-titre', text: 'L’introduction, affichée sous le titre, et les trois questions de la FAQ, sous les articles.' }),
+        h('h1', { class: 'r-titre-page', text: 'FAQ' }),
+        h('p', { class: 'r-sous-titre', text: 'Pour chaque page : l’introduction, affichée sous le titre, et trois questions, sous les articles.' }),
         h('nav', { class: 'r-onglets', 'aria-label': 'Page' }, Object.keys(PAGES_QUESTIONS).map(function (k) {
-          return h('a', { class: 'r-btn ' + (k === rubrique ? '' : 'r-btn--clair'), href: '#/questions/' + encodeURIComponent(k), 'aria-current': k === rubrique ? 'page' : null }, PAGES_QUESTIONS[k]);
+          return h('a', { class: 'r-btn ' + (k === rubrique ? '' : 'r-btn--clair'), href: '#/faq/' + encodeURIComponent(k), 'aria-current': k === rubrique ? 'page' : null }, PAGES_QUESTIONS[k]);
         })),
         h('div', { class: 'r-carte' }, champ('Introduction', intro, 'Une ou deux phrases sous le titre de la page. Laisse vide pour ne rien afficher.')),
         blocs.map(function (b) { return b.element; }),
@@ -1615,7 +1610,7 @@
     if (p[0] === 'editer') return vueEditer(p.slice(1).join('/'));
     if (p[0] === 'relecture') return vueRelecture();
     if (p[0] === 'relire') return vueRelire(p[1]);
-    if (p[0] === 'questions') return vueQuestions(decodeURIComponent(p[1] || '').normalize('NFC'));
+    if (p[0] === 'faq' || p[0] === 'questions') return vueQuestions(decodeURIComponent(p[1] || '').normalize('NFC'));
     if (p[0] === 'equipe') return vueEquipe();
     return vueTableau();
   }
