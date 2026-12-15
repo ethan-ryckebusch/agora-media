@@ -74,11 +74,40 @@
 })();
 
 /* -------------------------------------------- Nombre de lectures d'un article
-   Compteur sans cookie ni donnée personnelle, affiché seulement dans l'espace rédaction. */
+   Une page chargée = une vue, sans cookie ni donnée personnelle (chiffres affichés
+   seulement dans l'espace rédaction). L'envoi est confirmé par le serveur ; sinon il est
+   retenté avec le même numéro, pour ne jamais compter deux fois le même chargement. */
 (function () {
   var m = location.pathname.match(/^\/article\/([^\/]+?)(?:\.html)?\/?$/);
-  if (!m || !navigator.sendBeacon || location.hostname !== 'agora-media.fr') return;
-  try { navigator.sendBeacon('https://www.agora-media.fr/api/vue', new Blob([decodeURIComponent(m[1]).normalize('NFC')], { type: 'text/plain' })); } catch (e) {}
+  if (!m || location.hostname !== 'agora-media.fr') return;
+  var ADRESSE = 'https://www.agora-media.fr/api/vue', ATTENTES = [2000, 8000, 30000];
+  var article, numero = '', confirme = false, essai = 0;
+  try { article = decodeURIComponent(m[1]).normalize('NFC'); } catch (e) { return; }
+  while (numero.length < 24) numero += Math.random().toString(36).slice(2);
+  numero = numero.slice(0, 24);
+
+  function secours() {
+    new Image().src = ADRESSE + '?a=' + encodeURIComponent(article) + '&i=' + numero;
+  }
+  function rate() {
+    if (confirme) return;
+    if (essai < ATTENTES.length) setTimeout(envoyer, ATTENTES[essai++]);
+    else secours();
+  }
+  function envoyer() {
+    if (confirme) return;
+    if (!window.fetch) { secours(); return; }
+    fetch(ADRESSE, { method: 'POST', body: article + '|' + numero, headers: { 'Content-Type': 'text/plain' }, credentials: 'omit', keepalive: true })
+      .then(function (r) { if (r.ok) confirme = true; else rate(); }, rate);
+  }
+  /* page quittée avant la confirmation : dernier envoi, que le navigateur termine seul */
+  window.addEventListener('pagehide', function () {
+    if (confirme || !navigator.sendBeacon) return;
+    try { navigator.sendBeacon(ADRESSE, new Blob([article + '|' + numero], { type: 'text/plain' })); } catch (e) {}
+  });
+  /* page préparée d'avance par le navigateur : comptée seulement si elle est vraiment ouverte */
+  if (document.prerendering) document.addEventListener('prerenderingchange', envoyer, { once: true });
+  else envoyer();
 })();
 
 /* ------------------------------------------- Accord du visiteur pour YouTube */

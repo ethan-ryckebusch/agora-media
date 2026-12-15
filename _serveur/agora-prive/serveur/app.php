@@ -45,38 +45,54 @@ function repondre(array $d, int $statut = 200): never {
     exit;
 }
 
+/* ------------------------------------------------------------ compteur de vues des articles
+ * Une page chargée = une vue. Ni cookie, ni adresse IP, ni donnée personnelle.
+ * Chaque chargement porte un numéro tiré au hasard : s'il est envoyé plusieurs fois (nouvel essai
+ * après une coupure), il n'est compté qu'une fois. La réponse n'est positive que si la vue est écrite.
+ * POST : envoi normal. GET : image de secours, quand JavaScript est coupé ou l'envoi impossible. */
+$vuePost = $_SERVER['REQUEST_METHOD'] === 'POST';
+if (str_ends_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/api/vue') && ($vuePost || $_SERVER['REQUEST_METHOD'] === 'GET')) {
+    $source = $vuePost ? ($_SERVER['HTTP_ORIGIN'] ?? '') : ($_SERVER['HTTP_REFERER'] ?? '');
+    $admis = $vuePost ? hash_equals($config['origine'], $source) : ($source === '' || str_starts_with($source . '/', $config['origine'] . '/'));
+    if (!$admis) repondre(['erreur' => 'Accès refusé.'], 403);
+    if ($vuePost) header('Access-Control-Allow-Origin: ' . $config['origine']);
+    if ($vuePost) [$slug, $numero] = explode('|', trim((string) file_get_contents('php://input', false, null, 0, 700)), 2) + [1 => ''];
+    else [$slug, $numero] = [is_string($_GET['a'] ?? null) ? $_GET['a'] : '', is_string($_GET['i'] ?? null) ? $_GET['i'] : ''];
+    if (class_exists('Normalizer')) $slug = (string) Normalizer::normalize($slug, Normalizer::FORM_C);   // le navigateur l'a déjà normalisé
+    if (!preg_match('~^[a-z0-9]{16,40}$~D', $numero)) $numero = bin2hex(random_bytes(12));
+    $etat = 'ignoree';
+    $robot = preg_match('~bot\b|crawl|spider|slurp|headless|lighthouse|python|curl|wget~i', $_SERVER['HTTP_USER_AGENT'] ?? '');
+    // au-delà de 40 Mo (envois malveillants en masse), on cesse de compter : la place reste à la connexion des rédacteurs
+    $plein = (int) @filesize($prive . '/base.sqlite') > ($config['vues_max'] ?? 40_000_000);
+    if ($plein) $etat = 'base-pleine';
+    if (!$robot && !$plein && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $slug)) {
+        $base = new PDO('sqlite:' . $prive . '/base.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 8]);
+        $base->exec('CREATE TABLE IF NOT EXISTS vues (slug TEXT NOT NULL, jour TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (slug, jour))');
+        $base->exec('CREATE TABLE IF NOT EXISTS vus (h TEXT PRIMARY KEY, quand INTEGER NOT NULL)');
+        $base->exec('BEGIN IMMEDIATE');   // tout est écrit, ou rien : en cas d'erreur, le navigateur réessaie
+        $deja = $base->prepare('INSERT OR IGNORE INTO vus VALUES (?, ?)');
+        $deja->execute([$numero, time()]);
+        $etat = 'deja-comptee';
+        if ($deja->rowCount() === 1) {
+            $base->prepare('INSERT INTO vues VALUES (?, ?, 1) ON CONFLICT (slug, jour) DO UPDATE SET n = n + 1')->execute([$slug, gmdate('Y-m-d')]);
+            $base->prepare('DELETE FROM vus WHERE quand < ?')->execute([time() - 86400]);
+            $etat = 'comptee';
+        }
+        $base->exec('COMMIT');
+    }
+    header('X-Agora-Vue: ' . $etat);
+    if ($vuePost) { http_response_code(204); exit; }
+    header('Content-Type: image/gif');
+    echo base64_decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
+    exit;
+}
+
 /* ------------------------------------------------------------ qui appelle ? */
 header('Vary: Origin');
 $origine = $_SERVER['HTTP_ORIGIN'] ?? '';
 if (!hash_equals($config['origine'], $origine)) repondre(['erreur' => 'Accès refusé.'], 403);
 header('Access-Control-Allow-Origin: ' . $config['origine']);
 header('Access-Control-Allow-Credentials: true');
-/* Compteur de vues des articles : aucun cookie, aucune donnée personnelle gardée.
-   L'adresse IP ne sert qu'à ne pas compter deux fois la même lecture (empreinte effacée sous 24 h). */
-if (str_ends_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/api/vue') && $_SERVER['REQUEST_METHOD'] === 'POST') {
-    $slug = trim((string) file_get_contents('php://input', false, null, 0, 600));
-    if (class_exists('Normalizer')) $slug = Normalizer::normalize($slug, Normalizer::FORM_C);   // le navigateur l'a déjà normalisé
-    $etat = 'ignoree';
-    $robot = preg_match('~bot|crawl|spider|slurp|preview|headless|lighthouse|python|curl|wget~i', $_SERVER['HTTP_USER_AGENT'] ?? '');
-    if (!$robot && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $slug)) {
-        $base = new PDO('sqlite:' . $prive . '/base.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3]);
-        $base->exec('CREATE TABLE IF NOT EXISTS vues (slug TEXT NOT NULL, jour TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (slug, jour));
-            CREATE TABLE IF NOT EXISTS vus (h TEXT PRIMARY KEY, quand INTEGER NOT NULL)');
-        $h = hash_hmac('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . $slug . '|' . gmdate('Y-m-d'), $config['cle']);
-        $deja = $base->prepare('INSERT OR IGNORE INTO vus VALUES (?, ?)');
-        $deja->execute([$h, time()]);
-        if ($deja->rowCount() === 1) {
-            $base->prepare('INSERT INTO vues VALUES (?, ?, 1) ON CONFLICT (slug, jour) DO UPDATE SET n = n + 1')->execute([$slug, gmdate('Y-m-d')]);
-            if (random_int(1, 100) === 1) $base->prepare('DELETE FROM vus WHERE quand < ?')->execute([time() - 86400]);
-            $etat = 'comptee';
-        } else {
-            $etat = 'deja-comptee-aujourd-hui';
-        }
-    }
-    header('X-Agora-Vue: ' . $etat);
-    http_response_code(204);
-    exit;
-}
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     header('Access-Control-Allow-Methods: POST');
     header('Access-Control-Allow-Headers: content-type, x-agora');

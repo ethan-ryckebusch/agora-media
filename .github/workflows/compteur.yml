@@ -1,0 +1,33 @@
+# Agora — vérifie chaque jour que le compteur de vues des articles fonctionne.
+# En cas de panne, cette vérification échoue et GitHub envoie un e-mail d'alerte.
+
+name: Surveiller le compteur de vues
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  compteur:
+    name: Envoyer une visite d'essai
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          site=https://agora-media.fr
+          vue=https://www.agora-media.fr/api/vue
+          # 1. le serveur enregistre bien une visite (comptée à part, jamais sur un vrai article)
+          for essai in 1 2 3 4; do
+            etat=$(curl -sS -m 30 -D - -o /dev/null -X POST -A "Mozilla/5.0 (controle Agora)" -H "Origin: $site" \
+              -H "Content-Type: text/plain" --data "controle-automatique|$(openssl rand -hex 12)" "$vue" | tr -d '\r' | sed -n 's/^x-agora-vue: //Ip') || true
+            [ "$etat" = comptee ] && break
+            sleep 30
+          done
+          if [ "$etat" != comptee ]; then echo "::error::Le serveur n'enregistre plus les vues (réponse : ${etat:-aucune})."; exit 1; fi
+          # 2. le site envoie bien les visites
+          if ! curl -sS --retry 3 --retry-all-errors "$site/assets/js/site.js" | grep -q "$vue"; then
+            echo "::error::Le compteur a disparu du site."; exit 1
+          fi
+          echo "Le compteur fonctionne."

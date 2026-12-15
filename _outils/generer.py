@@ -29,6 +29,7 @@ import sys
 import unicodedata
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 RACINE = Path(__file__).resolve().parent.parent
@@ -358,7 +359,10 @@ def page_article(a, articles, gabarit, ensuite):
             f'        <a class="related-card__title" href="{s}">{b["titre"]}</a>\n'
             f"{accroche}"
             "      </article>")
-    return (gabarit.replace("@@TITRE_PAGE@@", a["titre_page"])
+    # visite sans JavaScript : comptée par une image invisible (absente de l'aperçu de l'espace rédaction)
+    secours = f'<noscript><img src="https://www.agora-media.fr/api/vue?a={quote(a["slug"])}" alt="" width="1" height="1" style="position:absolute"></noscript>\n</body>'
+    return (gabarit.replace("</body>", secours)
+                   .replace("@@TITRE_PAGE@@", a["titre_page"])
                    .replace("@@ARTICLE@@", "\n".join(lignes))
                    .replace("@@LIES@@", "\n\n".join(cartes)))
 
