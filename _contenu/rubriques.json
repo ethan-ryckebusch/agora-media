@@ -154,5 +154,52 @@
     "relire": ""
    }
   ]
+ },
+ "à-propos": {
+  "intro": "",
+  "questions": [
+   {
+    "question": "Que veut dire « agora » ?",
+    "reponse": "Dans la Grèce antique, l’agora était la place publique de la cité : on y faisait son marché, on s’y retrouvait et on y parlait de la vie commune. C’est cet esprit que nous voulons faire vivre : un lieu ouvert à tous pour questionner, comprendre et débattre.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "Pourquoi s’intéresser à la politique ?",
+    "reponse": "Parce qu’elle touche à tout ce qui fait notre quotidien : nos droits, notre éducation, notre santé, nos libertés. Ne pas s’y intéresser, c’est laisser d’autres choisir à notre place. La comprendre, c’est pouvoir voter, débattre et agir en connaissance de cause.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "Pourquoi certains jeunes ne s’intéressent-ils pas à la politique ?",
+    "reponse": "Ce n’est pas toujours un manque d’intérêt. La politique paraît souvent lointaine, technique ou réservée à d’autres. Agora veut faire tomber cette barrière : en tant que média de vulgarisation politique, nous partons de questions simples pour expliquer des sujets complexes.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "Un média politique peut-il être neutre ?",
+    "reponse": "La neutralité parfaite n’existe pas : choisir un sujet ou un mot, c’est déjà faire un choix. Mais un média peut être honnête : distinguer les faits des opinions, s’appuyer sur des sources fiables et présenter les arguments de chaque camp. C’est l’exigence que se fixe Agora.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "Comment se forger une opinion politique ?",
+    "reponse": "En écoutant les arguments de chaque camp, même ceux qui nous dérangent. Vérifiez les faits, comparez plusieurs sources et acceptez de changer d’avis. Agora ne vous dit pas quoi penser : nous vous donnons des clés pour construire votre propre opinion.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "Comment rejoindre l’équipe d’Agora ?",
+    "reponse": "Envoyez-nous un mail en vous présentant en quelques lignes : ce qui vous intéresse dans la politique et ce que vous aimeriez faire, comme écrire, créer des visuels ou animer nos réseaux.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   }
+  ]
  }
 }

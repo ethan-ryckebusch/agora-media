@@ -43,7 +43,9 @@ RUBRIQUES = {
     "institutions": "Institutions",
 }
 TOUS = "tous-les-articles"   # cette page a aussi ses questions et ses numéros de page
+A_PROPOS = "à-propos"       # FAQ sur le média, sans introduction ni articles
 QUESTIONS_MAX = 3
+QUESTIONS_MAX_A_PROPOS = 6
 PAR_PAGE = 9        # articles par page dans une rubrique
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin",
         "juil.", "août", "sept.", "oct.", "nov.", "déc."]
@@ -404,13 +406,14 @@ def valider_rubriques(donnees):
     """Même principe que pour les articles : une donnée malformée bloque la publication."""
     def non(msg):
         sys.exit(f"Questions des rubriques refusées : {msg}")
-    if not isinstance(donnees, dict) or set(donnees) != {*RUBRIQUES, TOUS}:
-        non("il faut exactement les cinq rubriques et « tous-les-articles »")
+    if not isinstance(donnees, dict) or set(donnees) != {*RUBRIQUES, TOUS, A_PROPOS}:
+        non("il faut exactement les cinq rubriques « tous-les-articles » et « à-propos »")
     for r, d in donnees.items():
         if not isinstance(d, dict) or not isinstance(d.get("intro"), str) or not isinstance(d.get("questions"), list):
             non(f"{r} : format invalide")
-        if len(d["questions"]) > QUESTIONS_MAX:
-            non(f"{r} : {QUESTIONS_MAX} questions au maximum")
+        maximum = QUESTIONS_MAX_A_PROPOS if r == A_PROPOS else QUESTIONS_MAX
+        if len(d["questions"]) > maximum:
+            non(f"{r} : {maximum} questions au maximum")
         for q in d["questions"]:
             if not isinstance(q, dict) or not all(isinstance(q.get(k, ""), str) for k in ("question", "reponse", "article")):
                 non(f"{r} : question invalide")
@@ -532,6 +535,7 @@ def main():
 
     # grilles
     page_rubrique(TOUS, rubriques[TOUS], publies, articles)
+    remplacer_zone(RACINE / f"{A_PROPOS}.html", "<!-- faq:debut -->", "<!-- faq:fin -->", bloc_faq(rubriques[A_PROPOS], articles))
     grille(RACINE / "à-la-une.html", [a for a in publies if a.get("a_la_une")])
     for slug in RUBRIQUES:
         page_rubrique(slug, rubriques[slug], [a for a in publies if any(k == slug for k, _ in a["categories"])], articles)

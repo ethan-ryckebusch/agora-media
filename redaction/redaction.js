@@ -1354,7 +1354,7 @@
   var FICHIER_QUESTIONS = '_contenu/rubriques.json';
   var QUESTIONS_MAX = 3;
 
-  var PAGES_QUESTIONS = Object.assign({}, RUBRIQUES, { 'tous-les-articles': 'Tous les articles' });
+  var PAGES_QUESTIONS = Object.assign({}, RUBRIQUES, { 'tous-les-articles': 'Tous les articles', 'à-propos': 'À propos' });
 
   function vueQuestions(cle) {
     if (!estChef()) { location.hash = '#/'; return; }
@@ -1369,7 +1369,8 @@
       var intro = suivre(h('textarea', { rows: '3', maxlength: '400' }));
       intro.value = initial.intro;
       var blocs = [];
-      for (var i = 0; i < QUESTIONS_MAX; i++) blocs.push(blocQuestion(i, initial.questions[i] || {}));
+      var aPropos = rubrique === 'à-propos';   /* FAQ sur le média : 6 questions, sans introduction */
+      for (var i = 0; i < (aPropos ? 6 : QUESTIONS_MAX); i++) blocs.push(blocQuestion(i, initial.questions[i] || {}));
 
       function blocQuestion(i, q) {
         var b = {
@@ -1385,7 +1386,7 @@
           h('h2', { class: 'r-section-titre u-mt0', text: 'Question ' + (i + 1) }),
           champ('Question', b.question, 'Comme les gens la tapent dans Google. Laisse vide pour ne pas afficher cette question.'),
           h('div', { class: 'u-mt18' }, champ('Réponse', b.reponse, 'Deux ou trois phrases simples et neutres, 500 caractères maximum.')),
-          h('div', { class: 'u-mt18' }, champ('Article pour aller plus loin', b.article)));
+          h('div', { class: 'u-mt18' }, champ('Article pour aller plus loin (facultatif)', b.article)));
         return b;
       }
 
@@ -1446,11 +1447,11 @@
 
       afficher(
         h('h1', { class: 'r-titre-page', text: 'FAQ' }),
-        h('p', { class: 'r-sous-titre', text: 'Pour chaque page : l’introduction, affichée sous le titre, et trois questions, sous les articles.' }),
+        h('p', { class: 'r-sous-titre', text: aPropos ? 'Les questions sur le média, affichées dans la page « À propos » : six au maximum.' : 'L’introduction, affichée sous le titre, et trois questions, sous les articles.' }),
         h('nav', { class: 'r-onglets', 'aria-label': 'Page' }, Object.keys(PAGES_QUESTIONS).map(function (k) {
           return h('a', { class: 'r-btn ' + (k === rubrique ? '' : 'r-btn--clair'), href: '#/faq/' + encodeURIComponent(k), 'aria-current': k === rubrique ? 'page' : null }, PAGES_QUESTIONS[k]);
         })),
-        h('div', { class: 'r-carte' }, champ('Introduction', intro, 'Une ou deux phrases sous le titre de la page. Laisse vide pour ne rien afficher.')),
+        aPropos ? null : h('div', { class: 'r-carte' }, champ('Introduction', intro, 'Une ou deux phrases sous le titre de la page. Laisse vide pour ne rien afficher.')),
         blocs.map(function (b) { return b.element; }),
         err,
         h('div', { class: 'r-carte r-actions r-actions--fin u-collant' }, etat,

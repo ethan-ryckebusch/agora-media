@@ -377,14 +377,15 @@ function droitBranche(array $c, string $b): void {
     }
     throw new Refus('Ce brouillon appartient à quelqu’un d’autre.', 403);
 }
-/* Introduction et questions des rubriques : texte simple, 3 questions au maximum. */
+/* Introduction et questions des rubriques : texte simple, 3 questions au maximum (6 pour « À propos »). */
 function controlerQuestions(mixed $d): void {
     $cles = is_array($d) ? array_map(nfc(...), array_map(strval(...), array_keys($d))) : [];
-    sort($cles); $attendues = [...RUBRIQUES, 'tous-les-articles']; sort($attendues);
+    sort($cles); $attendues = [...RUBRIQUES, 'tous-les-articles', 'à-propos']; sort($attendues);
     if ($cles !== $attendues) throw new Refus('Questions invalides.');
     $simple = fn ($v, int $max): bool => is_string($v) && mb_strlen($v) <= $max && !preg_match('/[<>]/', $v);
-    foreach ($d as $r) {
-        if (!is_array($r) || !$simple($r['intro'] ?? null, 400) || !is_array($r['questions'] ?? null) || !array_is_list($r['questions']) || count($r['questions']) > 3) throw new Refus('Questions invalides.');
+    foreach ($d as $page => $r) {
+        $max = nfc((string) $page) === 'à-propos' ? 6 : 3;
+        if (!is_array($r) || !$simple($r['intro'] ?? null, 400) || !is_array($r['questions'] ?? null) || !array_is_list($r['questions']) || count($r['questions']) > $max) throw new Refus('Questions invalides.');
         foreach ($r['questions'] as $q) {
             if (!is_array($q) || !$simple($q['question'] ?? null, 120) || !$simple($q['reponse'] ?? null, 500) || trim($q['question']) === '' || trim($q['reponse']) === '') throw new Refus('Question ou réponse invalide.');
             if (!is_string($q['article'] ?? null) || !preg_match('~^[\p{L}\p{N}-]{0,140}$~uD', $q['article'])) throw new Refus('Article lié invalide.');

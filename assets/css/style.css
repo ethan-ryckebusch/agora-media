@@ -905,6 +905,9 @@ p { margin: 0; }
 .faq__more span { margin-right: 4px; color: var(--orange); }
 .faq__more:hover { text-decoration: underline; }
 
+.faq-section { background: var(--cream); padding: 60px 0; }
+.faq-section .faq { margin-top: 0; }
+
 /* Pages d'articles d'une rubrique */
 .pagination { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 52px; }
 .pagination__lien {
