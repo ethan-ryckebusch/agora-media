@@ -572,7 +572,7 @@
       parts.splice(titres.length > 1 ? titres[1] : parts.length, 0, '<figure class="article-video"><a class="shorts__item article-video__lire" href="https://www.youtube.com/shorts/' + esc(a.video.id) + '"><span class="shorts__play"></span></a><figcaption>En vidéo : ' + escTexte(texteBrut(a.video.titre)) + '</figcaption></figure>');
       corps = parts.join('\n\n');
     }
-    if (a.sources) corps += '\n      <div class="article__sources">\n' + a.sources + '\n      </div>';
+    if (a.sources) corps += '\n      <div class="article__sources"><details><summary>Sources</summary>\n' + a.sources.replace(/^\s*<p>\s*<strong>\s*Sources\s*:?\s*<\/strong>\s*:?\s*<\/p>\n?/, '') + '\n      </details></div>';
     var cats = [];
     if (a.rubrique) cats.push([a.rubrique, RUBRIQUES[a.rubrique]]);
     a.auteurs.forEach(function (s) { cats.push([s, (cache.equipe[s] || { nom: s }).nom]); });

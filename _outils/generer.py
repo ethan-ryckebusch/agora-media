@@ -306,7 +306,10 @@ def corps_article(a):
         blocs.insert(titres[1] if len(titres) > 1 else len(blocs), figure_video(a["video"]))
         corps = "\n\n".join(b for b in blocs if b)
     if a.get("sources"):
-        corps += f'\n      <div class="article__sources">\n{nettoyer(a["sources"])}\n      </div>'
+        # rangées dans un menu dépliant, fermé à l'arrivée ; le titre « Sources » devient le bouton
+        liste = re.sub(r"^\s*<p>\s*<strong>\s*Sources\s*:?\s*</strong>\s*:?\s*</p>\n?", "", nettoyer(a["sources"]))
+        corps += ('\n      <div class="article__sources">\n        <details>\n          <summary>Sources</summary>\n'
+                  f'{liste}\n        </details>\n      </div>')
     return corps
 
 
