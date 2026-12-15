@@ -8,13 +8,15 @@ Sources :
   _contenu/articles/<slug>.json   un fichier par article (texte, auteurs, dates…)
   _contenu/accueil.json           les 4 articles de « Les derniers articles publiés »
   _contenu/equipe.json            les rédacteurs
+  _contenu/rubriques.json         l'introduction et les 3 questions de chaque rubrique
   _gabarits/article.html          la mise en page d'un article (copie exacte du site)
 
 Le script réécrit :
   article/<slug>.html             une page par article
   index.html                      uniquement la grille « Les derniers articles publiés »
   tous-les-articles.html, à-la-une.html, les 5 rubriques, les pages rédacteurs :
-                                  uniquement la grille d'articles
+                                  uniquement la grille d'articles (et, pour les rubriques,
+                                  l'introduction et les questions)
 
 Rien d'autre n'est touché : le reste de chaque page (design, textes) est conservé tel quel.
 Les articles dépubliés ("publie": false) disparaissent des grilles et leur page est retirée.
@@ -40,6 +42,8 @@ RUBRIQUES = {
     "histoire": "Histoire",
     "institutions": "Institutions",
 }
+QUESTIONS_MAX = 3
+PAR_PAGE = 9        # articles par page dans une rubrique
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin",
         "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
@@ -169,9 +173,11 @@ def valider(a, equipe):
     for k, _ in a.get("categories") or []:
         if k not in RUBRIQUES and k not in equipe and k != "à-la-une":
             non(f"catégorie inconnue ({k})")
-    for s in a.get("lies") or []:
-        if not SLUG.match(s):
-            non("article lié invalide")
+    sim = a.get("similaires")
+    if sim is not None and not (isinstance(sim, list) and len(sim) <= 2 and all(isinstance(s, str) and SLUG.match(s) for s in sim)):
+        non("articles similaires invalides (2 au maximum)")
+    if a.get("accroche") is not None and not (isinstance(a["accroche"], str) and len(a["accroche"]) <= 120):
+        non("question d'accroche invalide")
     for k in ("publication", "modification"):
         datetime.fromisoformat(a[k].replace("Z", "+00:00"))
 
@@ -180,7 +186,7 @@ def completer(a, equipe):
     """Calcule les champs dérivés pour les nouveaux articles (les anciens les ont déjà)."""
     valider(a, equipe)
     for k in ("titre", "titre_page", "chapo", "extrait_liste", "image_legende", "auteurs_affiches",
-              "date_affichee", "maj_affichee", "temps_lecture"):
+              "date_affichee", "maj_affichee", "temps_lecture", "accroche"):
         if a.get(k):
             a[k] = texte(a[k])
     a["image_alt"] = attribut(a.get("image_alt", ""))
@@ -216,14 +222,51 @@ def completer(a, equipe):
     a["carte_titre"] = a["titre"]
 
 
-def lies_auto(a, articles):
-    """3 articles récents de la même rubrique (pour les nouveaux articles)."""
-    autres = [b for b in articles.values() if b["publie"] and b["slug"] != a["slug"]]
-    meme = [b for b in autres if b.get("rubrique") == a.get("rubrique")]
-    recents = sorted(meme, key=lambda b: b["publication"], reverse=True)
-    if len(recents) < 3:
-        recents += [b for b in sorted(autres, key=lambda b: b["publication"], reverse=True) if b not in recents]
-    return [b["slug"] for b in recents[:3]]
+def a_lire_ensuite(publies):
+    """Les 3 articles proposés sous chaque article :
+      1. ceux choisis par le rédacteur (« similaires », 2 au maximum) ;
+      2. puis des articles de la même rubrique, en commençant par les moins proposés ;
+      3. chaque article publié finit proposé au moins deux fois sur le site.
+    Le résultat ne dépend que des articles : deux générations donnent les mêmes pages."""
+    ordre = sorted(publies, key=lambda a: (a["publication"], a["slug"]), reverse=True)
+    par_slug = {a["slug"]: a for a in ordre}
+    rang = {a["slug"]: i for i, a in enumerate(ordre)}
+    choix, fixes = {}, {}
+    for a in ordre:
+        voulus = dict.fromkeys(nfc(s) for s in a.get("similaires") or [])
+        choix[a["slug"]] = [s for s in voulus if s in par_slug and s != a["slug"]][:2]
+        fixes[a["slug"]] = len(choix[a["slug"]])
+    vus = {s: 0 for s in par_slug}
+    for liste in choix.values():
+        for s in liste:
+            vus[s] += 1
+
+    def meme(x, y):
+        return par_slug[x].get("rubrique") == par_slug[y].get("rubrique")
+
+    for _ in range(3):
+        for a in ordre:
+            s = a["slug"]
+            if len(choix[s]) >= 3:
+                continue
+            restants = [x for x in par_slug if x != s and x not in choix[s]]
+            if restants:
+                x = min(restants, key=lambda x: (not meme(s, x), vus[x], (rang[x] - rang[s]) % len(ordre)))
+                choix[s].append(x)
+                vus[x] += 1
+
+    # équilibre : un article trop peu proposé prend une place automatique à un article qui en a assez
+    for x in par_slug:
+        while vus[x] < 2:
+            places = [(not meme(s, x), -vus[y], rang[s], s, k) for s, liste in choix.items() if s != x and x not in liste
+                      for k, y in enumerate(liste) if k >= fixes[s] and vus[y] > 2]
+            if not places:
+                break
+            *_, s, k = min(places)
+            vus[choix[s][k]] -= 1
+            choix[s][k] = x
+            vus[x] += 1
+    return choix
 
 
 # ------------------------------------------------------------ article
@@ -264,7 +307,7 @@ def corps_article(a):
     return corps
 
 
-def page_article(a, articles, gabarit):
+def page_article(a, articles, gabarit, ensuite):
     lignes = [
         '    <p class="article__meta">',
         f'      <span>{a["auteurs_affiches"]}</span>',
@@ -290,16 +333,17 @@ def page_article(a, articles, gabarit):
         *[f'      <a href="../{k}">{v}</a>' for k, v in a["categories"]],
         "    </p>",
     ]
-    lies = [s for s in (a.get("lies") or lies_auto(a, articles)) if s in articles and articles[s]["publie"]]
     cartes = []
-    for s in lies:
+    for s in ensuite:
         b = articles[s]
+        accroche = f'        <p class="related-card__hook">{b["accroche"]}</p>\n' if b.get("accroche") else ""
         cartes.append(
             '      <article class="related-card">\n'
             f'        <a class="related-card__media" href="{s}">\n'
             f'          <img src="../{b["image"]}" alt="{b["image_alt"]}">\n'
             "        </a>\n"
             f'        <a class="related-card__title" href="{s}">{b["titre"]}</a>\n'
+            f"{accroche}"
             "      </article>")
     return (gabarit.replace("@@TITRE_PAGE@@", a["titre_page"])
                    .replace("@@ARTICLE@@", "\n".join(lignes))
@@ -353,6 +397,60 @@ def grille(fichier, liste):
     remplacer_zone(fichier, '<div class="post-list">\n', "      </div>\n    </div>\n  </section>", contenu)
 
 
+# ---------------------------------------------- questions des rubriques
+
+def valider_rubriques(donnees):
+    """Même principe que pour les articles : une donnée malformée bloque la publication."""
+    def non(msg):
+        sys.exit(f"Questions des rubriques refusées : {msg}")
+    if not isinstance(donnees, dict) or set(donnees) != set(RUBRIQUES):
+        non("il faut exactement les cinq rubriques")
+    for r, d in donnees.items():
+        if not isinstance(d, dict) or not isinstance(d.get("intro"), str) or not isinstance(d.get("questions"), list):
+            non(f"{r} : format invalide")
+        if len(d["questions"]) > QUESTIONS_MAX:
+            non(f"{r} : {QUESTIONS_MAX} questions au maximum")
+        for q in d["questions"]:
+            if not isinstance(q, dict) or not all(isinstance(q.get(k, ""), str) for k in ("question", "reponse", "article")):
+                non(f"{r} : question invalide")
+            if not q.get("question", "").strip() or not q.get("reponse", "").strip():
+                non(f"{r} : question ou réponse vide")
+
+
+def bloc_faq(d, articles):
+    """Questions dépliables, sous la grille d'articles."""
+    if not d["questions"]:
+        return ""
+    lignes = ["",
+              '      <section class="faq" aria-labelledby="questions">',
+              '        <h2 class="faq__title" id="questions">FAQ</h2>',
+              "        <div>"]
+    for i, q in enumerate(d["questions"]):
+        lignes += [f'          <details class="faq__item"{" open" if i == 0 else ""}>',
+                   f'            <summary class="faq__q"><h3>{texte(q["question"].strip())}</h3></summary>',
+                   '            <div class="faq__a">',
+                   f'              <p>{texte(q["reponse"].strip())}</p>']
+        a = articles.get(nfc(q.get("article") or ""))
+        if a and a["publie"]:   # article dépublié : la réponse reste, le lien disparaît
+            lignes.append(f'              <a class="faq__more" href="article/{a["slug"]}"><span>Lire l’article</span> {a["titre"]}</a>')
+        lignes += ["            </div>", "          </details>"]
+    return "\n".join(lignes + ["        </div>", "      </section>", "      "])
+
+
+def page_rubrique(slug, d, liste, articles):
+    """Introduction, articles, FAQ. Tous les articles sont dans la page : site.js n'en
+    affiche que PAR_PAGE à la fois et crée les numéros « ‹ 1 2 3 › » chez le visiteur."""
+    page = RACINE / f"{slug}.html"
+    intro = texte(d["intro"].strip())
+    remplacer_zone(page, "<!-- intro:debut -->", "<!-- intro:fin -->",
+                   f'\n      <p class="category-intro">{intro}</p>\n      ' if intro else "")
+    cartes = "\n" + "\n".join(carte_liste(a) for a in sorted(liste, key=lambda a: a["publication"], reverse=True)) + "\n"
+    remplacer_zone(page, '<div class="post-list">\n', "      </div>\n      <!-- suite:debut -->", cartes)
+    remplacer_zone(page, "<!-- suite:debut -->", "<!-- suite:fin -->",
+                   f'\n      <nav class="pagination" aria-label="Pages d’articles" data-par-page="{PAR_PAGE}" hidden></nav>'
+                   + bloc_faq(d, articles))
+
+
 # ----------------------------------------------------------- mots-clés
 
 def slug_mot(t):
@@ -404,6 +502,10 @@ def main():
     publies = [a for a in articles.values() if a["publie"]]
     gabarit = (RACINE / "_gabarits/article.html").read_text(encoding="utf-8")
 
+    rubriques = lire(CONTENU / "rubriques.json")
+    valider_rubriques(rubriques)
+    ensuite = a_lire_ensuite(publies)
+
     # pages d'articles
     for a in articles.values():
         dest = RACINE / "article" / f"{a['slug']}.html"
@@ -411,7 +513,7 @@ def main():
             if dest.exists():
                 dest.unlink()
             continue
-        contenu = page_article(a, articles, gabarit)
+        contenu = page_article(a, articles, gabarit, ensuite[a["slug"]])
         # on garde le bloc SEO existant s'il y en a un : seo.py le régénère ensuite
         if dest.exists():
             ancien = dest.read_text(encoding="utf-8")
@@ -429,7 +531,7 @@ def main():
     grille(RACINE / "tous-les-articles.html", publies)
     grille(RACINE / "à-la-une.html", [a for a in publies if a.get("a_la_une")])
     for slug in RUBRIQUES:
-        grille(RACINE / f"{slug}.html", [a for a in publies if any(k == slug for k, _ in a["categories"])])
+        page_rubrique(slug, rubriques[slug], [a for a in publies if any(k == slug for k, _ in a["categories"])], articles)
     gabarit_auteur = (RACINE / "_gabarits/auteur.html").read_text(encoding="utf-8")
     for slug, membre in equipe.items():
         page = RACINE / f"{slug}.html"

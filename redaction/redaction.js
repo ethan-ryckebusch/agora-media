@@ -177,7 +177,7 @@
         var branche = ref.ref.replace('refs/heads/', '');
         var pr = prs.filter(function (p) { return p.head.ref === branche; })[0] || null;
         return lire('/compare/main...' + chemin(branche)).then(function (cmp) {
-          var f = (cmp.files || []).filter(function (x) { return /^_contenu\/articles\/[^/]+\.json$/.test(x.filename) || /^_contenu\/acces\//.test(x.filename) || x.filename === '_contenu/equipe.json'; });
+          var f = (cmp.files || []).filter(function (x) { return /^_contenu\/articles\/[^/]+\.json$/.test(x.filename) || /^_contenu\/acces\//.test(x.filename) || x.filename === '_contenu/equipe.json' || x.filename === '_contenu/rubriques.json'; });
           var fa = f.filter(function (x) { return x.filename.indexOf('_contenu/articles/') === 0; })[0];
           if (!fa) return { branche: branche, pr: pr, type: 'equipe' };
           return lireJSON(fa.filename, branche).then(function (a) {
@@ -1013,6 +1013,18 @@
     var videoUrl = h('input', { type: 'url', placeholder: 'https://www.youtube.com/shorts/…', value: a.video ? 'https://www.youtube.com/shorts/' + a.video.id : '' });
     var videoTitre = h('input', { type: 'text', maxlength: '120', value: a.video ? texteBrut(a.video.titre) : '' });
     [videoUrl, videoTitre].forEach(function (c) { c.addEventListener('input', function () { surModif(); }); });
+    var accroche = h('input', { type: 'text', maxlength: '90', placeholder: 'Ex. : Faut-il vraiment avoir peur de la dette ?', value: texteBrut(a.accroche || '') });
+    /* articles similaires : parmi les articles en ligne, rangés par rubrique */
+    function choixSimilaire(valeur) {
+      var dispo = ctx.articles.filter(function (x) { return x.publie !== false && x.slug !== a.slug; });
+      return h('select', null, h('option', { value: '' }, 'Choix automatique'), Object.keys(RUBRIQUES).map(function (k) {
+        var l = dispo.filter(function (x) { return x.rubrique === k; });
+        return l.length ? h('optgroup', { label: RUBRIQUES[k] }, l.map(function (x) { return h('option', { value: x.slug, selected: x.slug === valeur }, texteBrut(x.titre)); })) : null;
+      }));
+    }
+    var simInitiaux = (a.similaires || []).filter(function (s) { return ctx.articles.some(function (x) { return x.slug === s && x.publie !== false; }); });
+    var similaire1 = choixSimilaire(simInitiaux[0]);
+    var similaire2 = choixSimilaire(simInitiaux[1]);
     var corps = editeur({ libelle: 'Corps de l’article', placeholder: 'Écris ton article ici…', surModif: surModif });
     corps.charger(a.corps);
     var sourcesHtml = (a.sources || '').replace(/^\s*<p><strong>Sources :<\/strong><\/p>\n?/, '');
@@ -1032,6 +1044,7 @@
             var d = local.donnees;
             titre.value = d.titre; chapo.value = d.chapo; rubrique.value = d.rubrique; tags.value = d.tags;
             alt.value = d.alt; legende.value = d.legende; auteur1.value = d.auteur1; auteur2.value = d.auteur2;
+            if (d.accroche !== undefined) { accroche.value = d.accroche; similaire1.value = d.similaire1; similaire2.value = d.similaire2; }
             corps.charger(d.corps); sources.charger(d.sources);
           });
         }, 50);
@@ -1046,12 +1059,13 @@
         try {
           localStorage.setItem(cleLocale, JSON.stringify({ base: origine, date: Date.now(), donnees: {
             titre: titre.value, chapo: chapo.value, rubrique: rubrique.value, tags: tags.value,
-            alt: alt.value, legende: legende.value, auteur1: auteur1.value, auteur2: auteur2.value, corps: corps.html(), sources: sources.html() } }));
+            alt: alt.value, legende: legende.value, auteur1: auteur1.value, auteur2: auteur2.value,
+            accroche: accroche.value, similaire1: similaire1.value, similaire2: similaire2.value, corps: corps.html(), sources: sources.html() } }));
           etat.textContent = 'Sauvegardé sur cet appareil à ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + '.';
         } catch (e) { /* ignore */ }
       }, 1500);
     }
-    [titre, chapo, rubrique, tags, alt, legende, auteur1, auteur2].forEach(function (c) { c.addEventListener('input', surModif); c.addEventListener('change', surModif); });
+    [titre, chapo, rubrique, tags, alt, legende, auteur1, auteur2, accroche, similaire1, similaire2].forEach(function (c) { c.addEventListener('input', surModif); c.addEventListener('change', surModif); });
     window.onbeforeunload = null;   /* activé seulement dès la première modification */
 
     function construire(verifier) {
@@ -1064,6 +1078,7 @@
       if (auteur2.value && auteur2.value === auteur1.value) erreurs.push('Le co-rédacteur doit être différent du rédacteur.');
       var c = corps.html();
       if (texteBrut(c).trim().length < 200) erreurs.push('Le corps de l’article est trop court.');
+      if (similaire1.value && similaire1.value === similaire2.value) erreurs.push('Choisis deux articles similaires différents.');
       if (!a.image && !imageNouvelle) erreurs.push('Ajoute une image.');
       if (!alt.value.trim()) erreurs.push('Décris l’image (texte alternatif) : c’est obligatoire pour l’accessibilité et Google.');
       if (a.figure_auto && legende.value.replace(/©/g, '').trim().length < 2) erreurs.push('Indique le crédit de l’image (ex. « © AFP »).');
@@ -1082,6 +1097,9 @@
       n.auteurs = [auteur1.value].concat(auteur2.value ? [auteur2.value] : []);
       n.tags = tags.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 8).map(esc);
       n.a_la_une = !!a.a_la_une;
+      if (accroche.value.trim()) n.accroche = escTexte(accroche.value.trim()); else delete n.accroche;
+      var sim = [similaire1.value, similaire2.value].filter(function (x, i, l) { return x && l.indexOf(x) === i; });
+      if (sim.length) n.similaires = sim; else delete n.similaires;
       n.corps = c;
       var s = sources.html();
       n.sources = s ? '        <p><strong>Sources :</strong></p>\n' + s : null;
@@ -1200,6 +1218,13 @@
         h('h2', { class: 'r-section-titre', text: 'Sources' }),
         h('p', { class: 'r-aide u-mb12', text: 'Une source par case, au format : NOM, année. Titre [en ligne]. Disponible sur : adresse [consulté le …]. Ajoute autant de cases que nécessaire.' }),
         sources.element),
+      h('div', { class: 'r-carte' },
+        h('h2', { class: 'r-section-titre u-mt0', text: '« À lire ensuite »' }),
+        h('p', { class: 'r-aide u-mb12', text: 'Le bloc de trois articles affiché sous chaque article du site.' }),
+        champ('Question d’accroche de ton article', accroche, 'Une question courte qui donne envie de le lire, 90 caractères maximum. Elle s’affiche sous son titre quand il est proposé sous un autre article.'),
+        h('div', { class: 'r-grille u-mt18' },
+          champ('Article similaire 1 (facultatif)', similaire1, 'Un article d’Agora sur un sujet proche du tien.'),
+          champ('Article similaire 2 (facultatif)', similaire2, 'Les places restantes sont remplies automatiquement, dans la même rubrique.'))),
       err,
       h('div', { class: 'r-carte r-actions r-actions--fin u-collant' }, etat, bBrouillon, bApercu, bEnvoyer));
     afficher(formulaireEl);
@@ -1217,7 +1242,7 @@
         h('p', { class: 'r-sous-titre', text: 'Les articles envoyés par l’équipe. Rien n’est en ligne tant que tu n’as pas cliqué sur « Publier ».' }),
         prs.length ? h('div', { class: 'r-liste' }, prs.map(function (p) {
           var a = p.article || {};
-          var st = p.type === 'equipe' ? { cle: 'relecture', texte: 'Équipe' } : statutProposition(p);
+          var st = p.type === 'equipe' ? { cle: 'relecture', texte: /^redaction\/questions-/.test(p.branche) ? 'Questions' : 'Équipe' } : statutProposition(p);
           return ligne(urlImage(a.image), p.type === 'equipe' ? p.pr.title : texteBrut(a.titre),
             (p.type === 'equipe' ? '' : (a.fiche_relecture ? 'Proposé par le robot' : nomsAuteurs(a.auteurs)) + ' · ') + 'envoyé le ' + dateFr(p.pr.created_at) + (p.type === 'article' && !a.image ? ' · photo à ajouter' : ''),
             st, h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire'));
@@ -1321,6 +1346,118 @@
           p.type === 'article' && !p.article.image ? h('div', { class: 'r-alerte u-mt16' }, 'Il manque une photo : ajoute-la pour pouvoir publier.') : null,
           h('div', { class: 'r-actions u-mt16' }, p.type === 'article' && !p.article.image ? h('a', { class: 'r-btn r-btn--vert', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Ajouter la photo') : bPublier, bCorriger, bRefuser,
             p.type === 'article' ? h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Corriger moi-même') : null, etat)));
+    }).catch(erreurVue);
+  }
+
+  /* ================================================================ questions des rubriques (rédac chef) */
+
+  var FICHIER_QUESTIONS = '_contenu/rubriques.json';
+  var QUESTIONS_MAX = 3;
+
+  function vueQuestions(cle) {
+    if (!estChef()) { location.hash = '#/'; return; }
+    var rubrique = RUBRIQUES[cle] ? cle : Object.keys(RUBRIQUES)[0];
+    afficher(h('p', { class: 'r-chargement', text: 'Chargement des questions…' }));
+    Promise.all([lireJSON(FICHIER_QUESTIONS), chargerArticles()]).then(function (r) {
+      var initial = r[0][rubrique], articles = r[1].filter(function (a) { return a.publie !== false; });
+      var depart = JSON.stringify(initial);
+      function surModif() { window.onbeforeunload = function () { return 'Modifications non enregistrées'; }; }
+      function suivre(el) { el.addEventListener('input', surModif); el.addEventListener('change', surModif); return el; }
+
+      var intro = suivre(h('textarea', { rows: '3', maxlength: '400' }));
+      intro.value = initial.intro;
+      var blocs = [];
+      for (var i = 0; i < QUESTIONS_MAX; i++) blocs.push(blocQuestion(i, initial.questions[i] || {}));
+
+      function blocQuestion(i, q) {
+        var b = {
+          question: suivre(h('input', { type: 'text', maxlength: '120', value: q.question || '', placeholder: 'C’est quoi… ?' })),
+          reponse: suivre(h('textarea', { rows: '4', maxlength: '500' })),
+          article: suivre(h('select', null, h('option', { value: '' }, 'Aucun article'), Object.keys(RUBRIQUES).map(function (k) {
+            var l = articles.filter(function (a) { return a.rubrique === k; });
+            return l.length ? h('optgroup', { label: RUBRIQUES[k] }, l.map(function (a) { return h('option', { value: a.slug, selected: a.slug === q.article }, texteBrut(a.titre)); })) : null;
+          }))),
+          source: suivre(h('input', { type: 'url', maxlength: '400', value: q.source || '', placeholder: 'https://…' })),
+          relire: suivre(h('input', { type: 'date', value: q.relire || '' }))
+        };
+        b.reponse.value = q.reponse || '';
+        var enRetard = q.relire && q.relire <= new Date().toISOString().slice(0, 10);
+        b.element = h('div', { class: 'r-carte' },
+          h('h2', { class: 'r-section-titre u-mt0', text: 'Question ' + (i + 1) }),
+          enRetard ? h('div', { class: 'r-alerte u-mb12', text: 'Cette réponse est à relire : est-elle toujours exacte ?' }) : null,
+          champ('Question', b.question, 'Comme les gens la tapent dans Google. Laisse vide pour ne pas afficher cette question.'),
+          h('div', { class: 'u-mt18' }, champ('Réponse', b.reponse, 'Deux ou trois phrases simples et neutres, 500 caractères maximum.')),
+          h('div', { class: 'u-mt18' }, champ('Article pour aller plus loin', b.article)),
+          h('div', { class: 'r-grille u-mt18' },
+            champ('Source (non affichée sur le site)', b.source, 'Pour vérifier la réponse plus tard.'),
+            champ('À relire à partir du (facultatif)', b.relire, 'Pour une réponse liée à l’actualité : un rappel s’affichera ici à cette date.')));
+        return b;
+      }
+
+      var err = h('div', { role: 'alert' });
+      var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
+      var bouton = h('button', { type: 'button', class: 'r-btn r-btn--vert', onclick: enregistrer }, 'Publier les changements');
+
+      function enregistrer() {
+        vider(err);
+        var erreurs = [], questions = [];
+        blocs.forEach(function (b, i) {
+          var q = { question: b.question.value.trim(), reponse: b.reponse.value.trim(), article: b.article.value, source: b.source.value.trim(), relire: b.relire.value };
+          if (!q.question && !q.reponse) return;
+          if (!q.question) erreurs.push('Question ' + (i + 1) + ' : écris la question.');
+          if (!q.reponse) erreurs.push('Question ' + (i + 1) + ' : écris la réponse.');
+          if (/[<>]/.test(q.question + q.reponse)) erreurs.push('Question ' + (i + 1) + ' : les signes < et > ne sont pas acceptés.');
+          if (q.source && !/^https:\/\/[^\s<>"]+$/.test(q.source)) erreurs.push('Question ' + (i + 1) + ' : l’adresse de la source doit commencer par https://.');
+          questions.push(q);
+        });
+        if (/[<>]/.test(intro.value)) erreurs.push('Introduction : les signes < et > ne sont pas acceptés.');
+        if (erreurs.length) {
+          ajouter(err, h('div', { class: 'r-alerte' }, h('strong', { text: 'Avant de publier :' }), h('ul', null, erreurs.map(function (x) { return h('li', { text: x }); }))));
+          err.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+        var nouveau = { intro: intro.value.trim(), questions: questions };
+        if (JSON.stringify(nouveau) === depart) { toast('Rien n’a changé.'); return; }
+        confirmer('Publier ces changements ?', 'La page « ' + RUBRIQUES[rubrique] + ' » sera à jour sur agora-media.fr d’ici 1 à 2 minutes.', 'Publier').then(function (oui) {
+          if (!oui) return;
+          var branche = 'redaction/questions-' + ascii(rubrique.normalize('NFD').replace(/[\u0300-\u036f]/g, '')) + '-' + Date.now().toString(36);
+          etat.textContent = 'Enregistrement…';
+          /* relecture du fichier juste avant d'écrire : on ne remplace que cette rubrique,
+             et jamais le travail qu'un collègue vient de publier */
+          var envoyee = false;
+          occupe(bouton, lireJSON(FICHIER_QUESTIONS).then(function (actuel) {
+            if (JSON.stringify(actuel[rubrique]) !== depart) throw new Error('Quelqu’un vient de modifier cette rubrique. Copie tes textes, recharge la page, puis recommence.');
+            actuel[rubrique] = nouveau;
+            return commit(branche, [{ chemin: FICHIER_QUESTIONS, contenu: JSON.stringify(actuel, null, 1) + '\n' }], 'Questions : ' + RUBRIQUES[rubrique] + '\n\nModifié par ' + session.nom + '.');
+          }).then(function () {
+            envoyee = true;
+            return proposer(branche, 'Questions : ' + RUBRIQUES[rubrique]);
+          }).then(function (pr) {
+            return publier({ type: 'questions', pr: pr, branche: branche }, function (m) { etat.textContent = m; });
+          }).then(function () {
+            window.onbeforeunload = null;
+            toast('Questions publiées ✔ (1 à 2 minutes)');
+            if (location.hash === '#/questions/' + encodeURIComponent(rubrique) || location.hash === '#/questions') vueQuestions(rubrique);
+          }).catch(function (e) {
+            etat.textContent = '';
+            toast(e.message, true);
+            /* pas de proposition orpheline : les textes restent à l'écran pour un nouvel essai */
+            if (envoyee) return api('abandonner', { branche: branche }).catch(function () { /* déjà supprimée */ });
+          }));
+        });
+      }
+
+      afficher(
+        h('h1', { class: 'r-titre-page', text: 'Questions des rubriques' }),
+        h('p', { class: 'r-sous-titre', text: 'L’introduction, affichée sous le titre de la rubrique, et les trois questions de la FAQ, sous les articles.' }),
+        h('nav', { class: 'r-onglets', 'aria-label': 'Rubrique' }, Object.keys(RUBRIQUES).map(function (k) {
+          return h('a', { class: 'r-btn ' + (k === rubrique ? '' : 'r-btn--clair'), href: '#/questions/' + encodeURIComponent(k), 'aria-current': k === rubrique ? 'page' : null }, RUBRIQUES[k]);
+        })),
+        h('div', { class: 'r-carte' }, champ('Introduction', intro, 'Une ou deux phrases sous le titre de la rubrique.')),
+        blocs.map(function (b) { return b.element; }),
+        err,
+        h('div', { class: 'r-carte r-actions r-actions--fin u-collant' }, etat,
+          h('a', { class: 'r-btn r-btn--clair', href: new URL('../' + rubrique, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir la page'), bouton));
     }).catch(erreurVue);
   }
 
@@ -1476,6 +1613,7 @@
     if (p[0] === 'editer') return vueEditer(p.slice(1).join('/'));
     if (p[0] === 'relecture') return vueRelecture();
     if (p[0] === 'relire') return vueRelire(p[1]);
+    if (p[0] === 'questions') return vueQuestions(decodeURIComponent(p[1] || '').normalize('NFC'));
     if (p[0] === 'equipe') return vueEquipe();
     return vueTableau();
   }

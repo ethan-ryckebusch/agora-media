@@ -22,6 +22,57 @@
   });
 })();
 
+/* ------------------------------------------------------ Pages d'une rubrique
+   Tous les articles sont dans la page (Google les voit tous, à une seule adresse) ;
+   on en affiche 9 à la fois, ou 8 quand la grille en montre 2 par ligne.
+   Le numéro est gardé après le # : le bouton Retour ramène à la bonne page.   */
+(function () {
+  var nav = document.querySelector('.pagination[data-par-page]'), grille = document.querySelector('.post-list');
+  if (!nav || !grille) return;
+  var cartes = Array.prototype.slice.call(grille.querySelectorAll('.post-card'));
+  var maximum = +nav.getAttribute('data-par-page'), taille = parPage(), page = 1;
+
+  function parPage() { return getComputedStyle(grille).gridTemplateColumns.split(' ').length === 2 ? maximum - 1 : maximum; }
+  function pageDemandee() { var m = location.hash.match(/^#page-(\d+)$/); return m ? +m[1] : 1; }
+  function lien(n, sens) {
+    var ici = n === page, a = document.createElement(ici ? 'span' : 'a');
+    a.className = 'pagination__lien' + (sens ? ' pagination__lien--' + sens : '');
+    if (!sens) a.textContent = n;
+    if (ici) { a.setAttribute('aria-current', 'page'); return a; }
+    a.href = '#page-' + n;
+    a.setAttribute('aria-label', sens === 'avant' ? 'Page précédente' : sens === 'apres' ? 'Page suivante' : 'Page ' + n);
+    return a;
+  }
+  function afficher(n) {
+    var pages = Math.max(1, Math.ceil(cartes.length / taille));
+    page = Math.min(Math.max(n, 1), pages);
+    cartes.forEach(function (c, i) { c.hidden = Math.floor(i / taille) + 1 !== page; });
+    while (nav.firstChild) nav.removeChild(nav.firstChild);
+    nav.hidden = pages < 2;
+    if (page > 1) nav.appendChild(lien(page - 1, 'avant'));
+    for (var i = 1; i <= pages; i++) nav.appendChild(lien(i));
+    if (page < pages) nav.appendChild(lien(page + 1, 'apres'));
+  }
+
+  window.addEventListener('hashchange', function () {
+    if (location.hash && !/^#page-\d+$/.test(location.hash)) return;
+    afficher(pageDemandee());
+    var calme = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document.querySelector('.category-header').scrollIntoView({ behavior: calme ? 'auto' : 'smooth' });
+    cartes[(page - 1) * taille].focus({ preventScroll: true });
+  });
+  /* téléphone tourné, fenêtre redimensionnée : on reste sur les mêmes articles */
+  window.addEventListener('resize', function () {
+    var t = parPage();
+    if (t === taille) return;
+    var premier = (page - 1) * taille;
+    taille = t;
+    afficher(Math.floor(premier / taille) + 1);
+    if (location.hash) history.replaceState(null, '', page > 1 ? '#page-' + page : location.pathname);
+  });
+  afficher(pageDemandee());
+})();
+
 /* -------------------------------------------- Nombre de lectures d'un article
    Compteur sans cookie ni donnée personnelle, affiché seulement dans l'espace rédaction. */
 (function () {

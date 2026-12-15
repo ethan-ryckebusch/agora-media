@@ -1,0 +1,132 @@
+{
+ "société": {
+  "intro": "Médias, sécurité, écrans, manifestations : d’où viennent les débats qui divisent la société ? Retrouvez les faits et les arguments de chacun, pour vous forger votre propre avis.",
+  "questions": [
+   {
+    "question": "Pourquoi voit-on des drapeaux palestiniens dans les manifestations ?",
+    "reponse": "Ceux qui le brandissent veulent le plus souvent exprimer leur soutien aux Palestiniens. D’autres jugent qu’il n’a pas sa place dans une manifestation consacrée à un autre sujet, ou ne partagent pas le message qu’ils y voient. C’est ce désaccord qui fait débat.",
+    "article": "drapeau-palestinien-dans-les-manifestations-pourquoi-ça-dérange",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "À quoi servent les médias dans une démocratie ?",
+    "reponse": "Ils informent les citoyens, font vivre le débat et enquêtent sur ceux qui exercent le pouvoir. Pour jouer ce rôle, ils doivent être libres et variés. On les surnomme parfois « le quatrième pouvoir ».",
+    "article": "le-rôle-des-médias-en-démocratie",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "C’est quoi l’état d’urgence ?",
+    "reponse": "Une mesure exceptionnelle, prévue par une loi de 1955, en cas de danger grave. Elle permet aux autorités de limiter certaines libertés, par exemple en interdisant un rassemblement ou en menant des perquisitions sans l’accord préalable d’un juge. Au-delà de 12 jours, seul le Parlement peut la prolonger.",
+    "article": "le-fléau-du-terrorisme-l-état-d-urgence-face-à-l-insécurité",
+    "source": "https://www.vie-publique.fr/eclairage/279542-les-etats-durgence-des-regimes-dexception-controverses",
+    "relire": ""
+   }
+  ]
+ },
+ "économie": {
+  "intro": "D’où vient l’argent public et où va-t-il ? Dette, impôts, Bourse, monnaie : retrouvez l’essentiel pour comprendre les choix économiques qui changent notre quotidien, sans jargon et sans parti pris.",
+  "questions": [
+   {
+    "question": "C’est quoi la dette publique ?",
+    "reponse": "C’est l’argent que doivent l’État, les collectivités locales et la Sécurité sociale. Quand leurs dépenses dépassent leurs recettes, ils empruntent pour combler la différence, et la dette augmente.",
+    "article": "la-dette-française-mais-est-ce-vraiment-grave",
+    "source": "https://www.insee.fr/fr/metadonnees/definition/c1091",
+    "relire": ""
+   },
+   {
+    "question": "C’est quoi la taxe Zucman ?",
+    "reponse": "Une proposition de l’économiste Gabriel Zucman : les foyers qui possèdent plus de 100 millions d’euros paieraient chaque année au moins 2 % de leur patrimoine en impôts. Ses défenseurs y voient une mesure de justice, ses opposants un danger pour les entreprises et l’investissement.",
+    "article": "taxer-les-plus-riches-est-ce-vraiment-la-meilleure-solution",
+    "source": "https://www.publicsenat.fr/actualites/economie/taxe-zucman-quels-sont-les-arguments-pour-et-les-arguments-contre",
+    "relire": "2027-06-30"
+   },
+   {
+    "question": "C’est quoi l’euro numérique ?",
+    "reponse": "Un projet de la Banque centrale européenne : une version électronique des pièces et des billets, pour payer en magasin, en ligne ou entre particuliers. Il s’ajouterait à l’argent liquide, sans le remplacer.",
+    "article": "l-euro-numérique-la-monnaie-du-futur-ou-le-début-d-un-contrôle-total",
+    "source": "https://www.ecb.europa.eu/euro/digital_euro/html/index.fr.html",
+    "relire": "2027-06-30"
+   }
+  ]
+ },
+ "international": {
+  "intro": "Pourquoi ce qui se passe à l’autre bout du monde nous concerne-t-il ? Conflits, grandes puissances, ONU : retrouvez l’essentiel pour comprendre l’actualité internationale, sans jargon et sans parti pris.",
+  "questions": [
+   {
+    "question": "Quels pays ont le droit de veto à l’ONU ?",
+    "reponse": "Cinq pays : la Chine, les États-Unis, la France, le Royaume-Uni et la Russie. Ce sont les membres permanents du Conseil de sécurité. Si un seul d’entre eux vote contre une résolution, elle est rejetée, sauf pour les questions de procédure.",
+    "article": "le-droit-de-veto-à-l-onu",
+    "source": "https://main.un.org/securitycouncil/fr/content/current-members",
+    "relire": ""
+   },
+   {
+    "question": "À quoi sert l’ONU ?",
+    "reponse": "Elle réunit 193 pays pour maintenir la paix, défendre les droits humains et faciliter leur coopération. Mais ce n’est pas un gouvernement mondial : elle dépend de l’accord et des moyens de ses États membres.",
+    "article": "les-organismes-internationaux-et-leurs-limites",
+    "source": "https://www.un.org/fr/about-us",
+    "relire": ""
+   },
+   {
+    "question": "Pourquoi les semi-conducteurs sont-ils si importants ?",
+    "reponse": "Ces puces font fonctionner presque tous nos appareils, du téléphone à la voiture. Les plus avancées sont surtout fabriquées à Taïwan, ce qui place l’île au cœur de la rivalité entre la Chine et les États-Unis.",
+    "article": "la-guerre-froide-des-semi-conducteurs-le-monde-au-bout-d-une-puce",
+    "source": "https://www.tresor.economie.gouv.fr/Articles/2021/07/30/taiwan-centre-de-l-echiquier-mondial-de-l-industrie-des-semi-conducteurs",
+    "relire": "2027-12-15"
+   }
+  ]
+ },
+ "histoire": {
+  "intro": "Comment le passé explique-t-il nos débats d’aujourd’hui ? Révolution, peine de mort, grèves, Tchernobyl : retrouvez les événements et les idées qui ont façonné notre vie politique.",
+  "questions": [
+   {
+    "question": "C’est quoi la gauche et la droite en politique ?",
+    "reponse": "Deux grandes familles politiques. Les mots viennent de 1789 : à l’Assemblée, les partisans d’un pouvoir royal fort se sont assis à droite du président de séance, leurs opposants à gauche. Les idées de chaque camp ont beaucoup évolué depuis.",
+    "article": "gauche-droite-deux-faces-dans-une-même-pièce",
+    "source": "https://www.vie-publique.fr/parole-dexpert/268500-lopposition-gauche-droite-dans-la-vie-politique-francaise",
+    "relire": ""
+   },
+   {
+    "question": "Quand la peine de mort a-t-elle été abolie en France ?",
+    "reponse": "En 1981. La loi, défendue par le ministre de la Justice Robert Badinter, a été promulguée le 9 octobre. Depuis 2007, l’interdiction de la peine de mort est inscrite dans la Constitution.",
+    "article": "la-peine-de-mort-face-à-robert-badinter-la-panthéonisation-d-un-défenseur-de-l-humanité",
+    "source": "https://www.conseil-constitutionnel.fr/le-bloc-de-constitutionnalite/texte-integral-de-la-constitution-du-4-octobre-1958-en-vigueur",
+    "relire": ""
+   },
+   {
+    "question": "Que s’est-il passé à Tchernobyl ?",
+    "reponse": "Le 26 avril 1986, un réacteur de la centrale de Tchernobyl, en Ukraine alors soviétique, a explosé pendant un essai. Des rejets radioactifs ont touché une grande partie de l’Europe. C’est le plus grave accident du nucléaire civil.",
+    "article": "tchernobyl-40-ans-après",
+    "source": "",
+    "relire": ""
+   }
+  ]
+ },
+ "institutions": {
+  "intro": "Qui décide en France, et avec quelles règles ? Président, gouvernement, Parlement, élections : retrouvez l’essentiel pour comprendre comment fonctionnent nos institutions, sans jargon et sans parti pris.",
+  "questions": [
+   {
+    "question": "C’est quoi le 49.3 ?",
+    "reponse": "Un article de la Constitution qui permet au gouvernement de faire adopter un texte sans vote de l’Assemblée nationale. En échange, il prend un risque : les députés peuvent le renverser avec une motion de censure.",
+    "article": "le-49-3-c-est-quoi-et-comment-ça-marche",
+    "source": "https://www.conseil-constitutionnel.fr/le-bloc-de-constitutionnalite/texte-integral-de-la-constitution-du-4-octobre-1958-en-vigueur",
+    "relire": ""
+   },
+   {
+    "question": "C’est quoi la dissolution de l’Assemblée nationale ?",
+    "reponse": "Le président de la République met fin au mandat des députés avant la date prévue. De nouvelles élections législatives sont organisées dans les 20 à 40 jours. Il ne peut pas dissoudre à nouveau dans l’année qui suit ces élections.",
+    "article": "un-chaos-gouvernemental-pour-la-france-entre-démission-dissolution-et-destitution",
+    "source": "https://www.conseil-constitutionnel.fr/le-bloc-de-constitutionnalite/texte-integral-de-la-constitution-du-4-octobre-1958-en-vigueur",
+    "relire": ""
+   },
+   {
+    "question": "Comment est élu le président de la République ?",
+    "reponse": "Les citoyens votent directement pour lui, pour un mandat de cinq ans. Si personne n’obtient plus de la moitié des suffrages exprimés au premier tour, un second tour oppose deux candidats, deux semaines plus tard.",
+    "article": "mode-de-scrutin-en-france-un-système-imparfait",
+    "source": "https://www.conseil-constitutionnel.fr/le-bloc-de-constitutionnalite/texte-integral-de-la-constitution-du-4-octobre-1958-en-vigueur",
+    "relire": ""
+   }
+  ]
+ }
+}

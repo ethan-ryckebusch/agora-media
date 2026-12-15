@@ -351,6 +351,8 @@ const IMAGE = '~^assets/img/articles/[a-zA-Z0-9._-]{1,120}\.(jpe?g|png|webp|avif
 const IMAGE_ENVOI = '~^assets/img/articles/[a-z0-9-]{1,100}\.jpg$~D';
 const EFFACABLE = ['~^assets/img/partage/[a-zA-Z0-9._-]{1,120}\.jpg$~D', '~^article/[\p{L}\p{N}-]{1,140}\.html$~uD'];
 const EQUIPE = '_contenu/equipe.json';
+const QUESTIONS = '_contenu/rubriques.json';
+const RUBRIQUES = ['société', 'économie', 'international', 'histoire', 'institutions'];
 
 function branche(): string {
     $b = champ('branche', 200);
@@ -375,6 +377,22 @@ function droitBranche(array $c, string $b): void {
     }
     throw new Refus('Ce brouillon appartient à quelqu’un d’autre.', 403);
 }
+/* Introduction et questions des rubriques : texte simple, 3 questions au maximum. */
+function controlerQuestions(mixed $d): void {
+    $cles = is_array($d) ? array_map(nfc(...), array_map(strval(...), array_keys($d))) : [];
+    sort($cles); $attendues = RUBRIQUES; sort($attendues);
+    if ($cles !== $attendues) throw new Refus('Questions invalides.');
+    $simple = fn ($v, int $max): bool => is_string($v) && mb_strlen($v) <= $max && !preg_match('/[<>]/', $v);
+    foreach ($d as $r) {
+        if (!is_array($r) || !$simple($r['intro'] ?? null, 400) || !is_array($r['questions'] ?? null) || !array_is_list($r['questions']) || count($r['questions']) > 3) throw new Refus('Questions invalides.');
+        foreach ($r['questions'] as $q) {
+            if (!is_array($q) || !$simple($q['question'] ?? null, 120) || !$simple($q['reponse'] ?? null, 500) || trim($q['question']) === '' || trim($q['reponse']) === '') throw new Refus('Question ou réponse invalide.');
+            if (!is_string($q['article'] ?? null) || !preg_match('~^[\p{L}\p{N}-]{0,140}$~uD', $q['article'])) throw new Refus('Article lié invalide.');
+            if (!is_string($q['source'] ?? null) || !preg_match('~^(https://[^\s<>"]{1,400})?$~uD', $q['source'])) throw new Refus('Adresse de source invalide.');
+            if (!is_string($q['relire'] ?? null) || !preg_match('~^(\d{4}-\d\d-\d\d)?$~D', $q['relire'])) throw new Refus('Date de relecture invalide.');
+        }
+    }
+}
 function controlerFichier(array $c, array $f, array $equipe): array {
     $p = $f['chemin'] ?? null;
     if (!is_string($p) || strlen($p) > 400 || !mb_check_encoding($p, 'UTF-8')) throw new Refus('Fichier invalide.');
@@ -392,12 +410,21 @@ function controlerFichier(array $c, array $f, array $equipe): array {
         foreach ($d as $k => $m) if (!preg_match('~^[a-z0-9-]{1,80}$~D', (string) $k) || !is_array($m) || !is_string($m['nom'] ?? null) || preg_match('/[<>"]/', $m['nom'])) throw new Refus('Équipe invalide.');
         return ['path' => $p, 'contenu' => (string) $f['contenu']];
     }
+    if ($p === QUESTIONS) {
+        if (!estChef($c)) throw new Refus('Seul un rédacteur en chef peut modifier les questions.', 403);
+        $t = $f['contenu'] ?? null;
+        controlerQuestions(is_string($t) && strlen($t) < 60_000 ? json_decode($t, true) : null);
+        return ['path' => $p, 'contenu' => $t];
+    }
     if (preg_match(ARTICLE, $p)) {
         $t = $f['contenu'] ?? null;
         $d = is_string($t) && strlen($t) < 500_000 ? json_decode($t, true) : null;
         if (!is_array($d) || !is_array($d['auteurs'] ?? null) || !is_string($d['titre'] ?? null) || !is_string($d['corps'] ?? null)) throw new Refus('Article invalide.');
         foreach ($d['auteurs'] as $a) if (!is_string($a) || ($a !== '' && !isset($equipe[$a]))) throw new Refus('Rédacteur inconnu.');
         if (isset($d['video']) && !(is_array($d['video']) && preg_match('~^[A-Za-z0-9_-]{11}$~D', (string) ($d['video']['id'] ?? '')) && is_string($d['video']['titre'] ?? null))) throw new Refus('Vidéo invalide.');
+        if (isset($d['accroche']) && !(is_string($d['accroche']) && mb_strlen($d['accroche']) <= 120)) throw new Refus('Question d’accroche invalide.');
+        if (isset($d['similaires']) && !(is_array($d['similaires']) && array_is_list($d['similaires']) && count($d['similaires']) <= 2
+            && array_all($d['similaires'], fn ($s) => is_string($s) && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $s)))) throw new Refus('Articles similaires invalides.');
         $img = $d['image'] ?? '';
         if ($img !== '' && $img !== null && !(is_string($img) && preg_match(IMAGE, $img))) throw new Refus('Image invalide.');
         if (!estChef($c)) {
@@ -468,7 +495,7 @@ function publier(array $c): array {
     foreach ($fichiers as $f) {
         foreach (array_filter([$f['filename'], $f['previous_filename'] ?? null]) as $nom) {
             $nom = nfc($nom);
-            $ok = preg_match(ARTICLE, $nom) || preg_match(IMAGE, $nom) || ($nom === EQUIPE && $c['role'] === 'admin');
+            $ok = preg_match(ARTICLE, $nom) || preg_match(IMAGE, $nom) || $nom === QUESTIONS || ($nom === EQUIPE && $c['role'] === 'admin');
             if (($f['status'] ?? '') === 'removed') foreach (EFFACABLE as $r) $ok = $ok || preg_match($r, $nom);
             if (!$ok) { journal($c, 'publication bloquée', "$b : $nom"); throw new Refus("Publication bloquée : cette proposition modifie un fichier inattendu ($nom). Préviens un administrateur.", 403); }
         }
