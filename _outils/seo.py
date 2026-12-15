@@ -37,6 +37,7 @@ NOM = "Agora"
 SLOGAN = "La politique expliquée simplement"
 EMAIL = "contact.mediaagora@gmail.com"
 GOOGLE_VERIFICATION = "RP5AmPCw5wuk47BAy5FT0ywZxmiY9xhnVK0wH49ZY08"  # repris de l'ancien site Wix
+BING_VERIFICATION = "6206BFE7FCF1F99B0B07F3DA70BB1785"
 LOGO = f"{BASE}/assets/img/logo-carre.png"
 IMAGE_DEFAUT = "/assets/img/partage/agora.jpg"
 
@@ -490,6 +491,7 @@ def traiter_page(fichier, articles, par_slug):
 
     elif nom == "index":
         extra.append(f'<meta name="google-site-verification" content="{GOOGLE_VERIFICATION}">')
+        extra.append(f'<meta name="msvalidate.01" content="{BING_VERIFICATION}">')
         donnees = [
             organisation(),
             {"@type": "WebSite", "@id": BASE + "/#site", "name": NOM, "alternateName": ["Agora Média", f"{NOM} — {SLOGAN}", "agora-media.fr"],
