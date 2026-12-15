@@ -384,7 +384,7 @@ p { margin: 0; }
 .social-card--dailymotion { background: var(--dailymotion); }
 .social-card--dailymotion .social-card__handle { color: var(--dailymotion); }
 
-/* ------------------------------- Carrousel des dernières vidéos (YouTube) */
+/* ------------------------------- Carrousel des derniers Reels (Instagram) */
 
 .shorts {
   margin-top: 40px;
@@ -464,12 +464,16 @@ p { margin: 0; }
 }
 .shorts-lecteur__cadre {
   position: relative;
-  width: min(92vw, calc((100vh - 130px) * 9 / 16));
-  width: min(92vw, calc((100dvh - 130px) * 9 / 16));
-  margin-top: 48px;   /* la croix se place au-dessus, sans cacher les boutons de YouTube */
-  aspect-ratio: 9 / 16;
+  --largeur: min(92vw, 440px);
+  width: var(--largeur);
+  /* le lecteur d'Instagram : en-tête, vidéo en 4:5, puis mentions J'aime et commentaires */
+  height: min(calc(var(--largeur) * 1.25 + 200px), calc(100vh - 90px));
+  height: min(calc(var(--largeur) * 1.25 + 200px), calc(100dvh - 90px));
+  border-radius: 16px;
+  background: #000 center / cover no-repeat;
+  margin-top: 48px;   /* la croix se place au-dessus, sans cacher les boutons d'Instagram */
 }
-.shorts-lecteur__cadre iframe { width: 100%; height: 100%; border: 0; border-radius: 16px; background: #000; }
+.shorts-lecteur__cadre iframe { width: 100%; height: 100%; border: 0; border-radius: 16px; }
 .shorts-lecteur__fermer {
   position: absolute;
   top: -52px;

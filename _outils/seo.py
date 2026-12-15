@@ -252,7 +252,7 @@ def dimensions_images(src):
     def remplace(m):
         tag = m.group(0)
         s = re.search(r'src="\.\./([^"]+)"', tag)
-        if " width=" in tag or not s or s.group(1).startswith("assets/videos/"):
+        if " width=" in tag or not s or s.group(1).startswith("assets/reels/"):
             return tag
         try:
             w, h = Image.open(RACINE / html.unescape(urllib.parse.unquote(s.group(1)))).size
@@ -266,14 +266,16 @@ def dimensions_images(src):
 
 def video(v):
     """Données structurées de la vidéo intégrée (si sa date de mise en ligne est connue)."""
-    infos = RACINE / "assets/videos/infos.json"
+    if v.get("source") != "instagram":
+        return None
+    infos = RACINE / "assets/reels/infos.json"
     date = json.loads(infos.read_text(encoding="utf-8")).get(v["id"]) if infos.exists() else None
-    if not date or not (RACINE / f"assets/videos/{v['id']}.jpg").exists():
+    if not date or not (RACINE / f"assets/reels/{v['id']}.jpg").exists():
         return None
     titre = texte(v["titre"])
     return {"@type": "VideoObject", "name": titre, "description": f"{titre} La réponse en vidéo, par {NOM}.",
-            "thumbnailUrl": [f"{BASE}/assets/videos/{v['id']}.jpg"], "uploadDate": date,
-            "embedUrl": f"https://www.youtube.com/embed/{v['id']}", "inLanguage": "fr-FR",
+            "thumbnailUrl": [f"{BASE}/assets/reels/{v['id']}.jpg"], "uploadDate": date,
+            "embedUrl": f"https://www.instagram.com/reel/{v['id']}/embed/", "inLanguage": "fr-FR",
             "publisher": {"@id": BASE + "/#organisation"}}
 
 

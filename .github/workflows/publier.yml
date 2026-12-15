@@ -11,7 +11,7 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "17 4,16 * * *"   # deux fois par jour : vidéos YouTube, et balises Google Actualités à jour
+    - cron: "17 4,16 * * *"   # deux fois par jour : Reels Instagram, et balises Google Actualités à jour
 
 permissions:
   contents: read
@@ -34,10 +34,10 @@ jobs:
       - name: Installer Pillow (traitement des images)
         run: pip install pillow==11.3.0
 
-      - name: Récupérer les dernières vidéos YouTube
+      - name: Récupérer les derniers Reels Instagram
         if: github.event_name != 'pull_request'
         continue-on-error: true
-        run: python _outils/videos.py
+        run: python _outils/reels.py
 
       - name: Générer les pages et les métadonnées
         run: |

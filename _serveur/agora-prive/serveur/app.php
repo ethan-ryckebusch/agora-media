@@ -422,7 +422,7 @@ function controlerFichier(array $c, array $f, array $equipe): array {
         $d = is_string($t) && strlen($t) < 500_000 ? json_decode($t, true) : null;
         if (!is_array($d) || !is_array($d['auteurs'] ?? null) || !is_string($d['titre'] ?? null) || !is_string($d['corps'] ?? null)) throw new Refus('Article invalide.');
         foreach ($d['auteurs'] as $a) if (!is_string($a) || ($a !== '' && !isset($equipe[$a]))) throw new Refus('Rédacteur inconnu.');
-        if (isset($d['video']) && !(is_array($d['video']) && preg_match('~^[A-Za-z0-9_-]{11}$~D', (string) ($d['video']['id'] ?? '')) && is_string($d['video']['titre'] ?? null))) throw new Refus('Vidéo invalide.');
+        if (isset($d['video']) && !(is_array($d['video']) && preg_match('~^[A-Za-z0-9_-]{5,20}$~D', (string) ($d['video']['id'] ?? '')) && is_string($d['video']['titre'] ?? null) && in_array($d['video']['source'] ?? 'youtube', ['youtube', 'instagram'], true))) throw new Refus('Vidéo invalide.');
         if (isset($d['accroche']) && !(is_string($d['accroche']) && mb_strlen($d['accroche']) <= 120)) throw new Refus('Question d’accroche invalide.');
         if (isset($d['similaires']) && !(is_array($d['similaires']) && array_is_list($d['similaires']) && count($d['similaires']) <= 2
             && array_all($d['similaires'], fn ($s) => is_string($s) && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $s)))) throw new Refus('Articles similaires invalides.');
@@ -526,6 +526,97 @@ function publier(array $c): array {
     return ['etat' => 'publie'];
 }
 
+/* ------------------------------------------------------------ Instagram
+ * L'accès (jeton) est rangé chiffré, ne ressort jamais d'ici et se renouvelle tout seul. */
+function reglage(string $k): ?string { reglages(); $v = sql('SELECT valeur FROM reglages WHERE cle = ?', [$k])->fetchColumn(); return $v === false ? null : (string) $v; }
+function regler(string $k, ?string $v): void {
+    reglages();
+    if ($v === null) sql('DELETE FROM reglages WHERE cle = ?', [$k]);
+    else sql('INSERT OR REPLACE INTO reglages VALUES (?, ?)', [$k, $v]);
+}
+function coffre(string $v, bool $ouvrir): ?string {
+    global $config;
+    $cle = hash('sha256', 'coffre|' . $config['cle'], true);
+    if (!$ouvrir) { $n = random_bytes(24); return base64_encode($n . sodium_crypto_secretbox($v, $n, $cle)); }
+    $b = (string) base64_decode($v, true);
+    $c = strlen($b) > 40 ? sodium_crypto_secretbox_open(substr($b, 24), substr($b, 0, 24), $cle) : false;
+    return $c === false ? null : $c;
+}
+function instagram(string $chemin, array $q): array {
+    global $config;
+    $c = curl_init(($config['instagram_api'] ?? 'https://graph.instagram.com') . $chemin . '?' . http_build_query($q));
+    curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_CONNECTTIMEOUT => 8, CURLOPT_FOLLOWLOCATION => false, CURLOPT_USERAGENT => 'agora-redaction']);
+    $r = curl_exec($c);
+    $d = is_string($r) ? json_decode($r, true) : null;
+    if (!is_array($d) || (int) curl_getinfo($c, CURLINFO_HTTP_CODE) !== 200) {
+        $m = is_array($d) ? (string) ($d['error']['message'] ?? '') : '';
+        throw new RuntimeException('instagram ' . curl_getinfo($c, CURLINFO_HTTP_CODE) . ' ' . mb_substr(preg_replace('/[A-Za-z0-9_-]{40,}/', '…', $m), 0, 200));
+    }
+    return $d;
+}
+/* Titre d'un Reel : première phrase de sa légende, sans émojis ni mots-dièse. */
+function titreReel(string $legende, string $date): string {
+    $l = strtok($legende, "\n") ?: '';
+    $bouts = preg_split('/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]+/u', $l) ?: [''];
+    $l = mb_strlen(trim($bouts[0])) >= 15 ? $bouts[0] : implode(' ', $bouts);   // un émoji termine souvent la phrase
+    $l = trim((string) preg_replace('/\s+/u', ' ', (string) preg_replace('/[#@][\p{L}\p{N}_.]+/u', '', $l)));
+    if (mb_strlen($l) > 90) {
+        $p = preg_match('/^.{15,90}?[.!?](?=\s|$)/u', $l, $m) ? $m[0] : null;
+        $l = $p ?? rtrim((string) preg_replace('/\s+\S*$/u', '', mb_substr($l, 0, 88)), ' ,;:') . '…';
+    }
+    $l = (string) preg_replace('/[\s:;,]+$/u', '', $l);
+    return $l !== '' ? $l : 'Reel du ' . date('d/m/Y', strtotime($date) ?: time());
+}
+function listerReels(string $jeton): array {
+    $champs = 'id,media_type,permalink,thumbnail_url,timestamp,caption';
+    $l = []; $apres = null;
+    for ($page = 0; $page < 4; $page++) {
+        $q = ['fields' => $champs, 'limit' => 50, 'access_token' => $jeton] + ($apres ? ['after' => $apres] : []);
+        $d = instagram('/me/media', $q);
+        foreach ($d['data'] ?? [] as $m) {
+            if (($m['media_type'] ?? '') !== 'VIDEO' || empty($m['thumbnail_url'])) continue;
+            if (!preg_match('~instagram\.com/(?:[\w.]+/)?(?:reel|p|tv)/([A-Za-z0-9_-]{5,20})(?:[/?]|$)~', (string) ($m['permalink'] ?? ''), $x)) continue;
+            $date = date('c', strtotime((string) ($m['timestamp'] ?? '')) ?: time());
+            $l[] = ['id' => $x[1], 'titre' => titreReel((string) ($m['caption'] ?? ''), $date), 'date' => $date, 'vignette' => $m['thumbnail_url']];
+        }
+        $apres = isset($d['paging']['next']) ? ($d['paging']['cursors']['after'] ?? null) : null;
+        if (!$apres) break;
+    }
+    return $l;
+}
+function reels(): array {
+    $cache = json_decode((string) reglage('instagram_liste'), true);
+    $quand = (int) reglage('instagram_quand');
+    $scelle = reglage('instagram_jeton');
+    if ($scelle === null) return [];
+    if (is_array($cache) && $quand > time() - 1800) return $cache;
+    regler('instagram_quand', (string) time());   // une panne ne provoque pas un appel par visite
+    try {
+        $jeton = coffre($scelle, true) ?? throw new RuntimeException('jeton illisible');
+        if ((int) reglage('instagram_renouvele') < time() - 604800) {   // valable 60 jours, renouvelé chaque semaine
+            try {
+                $n = instagram('/refresh_access_token', ['grant_type' => 'ig_refresh_token', 'access_token' => $jeton]);
+                if (!empty($n['access_token'])) { $jeton = (string) $n['access_token']; regler('instagram_jeton', coffre($jeton, false)); regler('instagram_renouvele', (string) time()); }
+            } catch (RuntimeException $e) { error_log('agora: renouvellement ' . $e->getMessage()); }
+        }
+        $liste = listerReels($jeton);
+        regler('instagram_liste', json_encode($liste, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
+        regler('instagram_ok', (string) time());
+        regler('instagram_alerte', null);
+        return $liste;
+    } catch (RuntimeException $e) {
+        error_log('agora: ' . $e->getMessage());
+        // sans succès depuis 3 jours : un seul mail aux administrateurs
+        if ((int) reglage('instagram_ok') < time() - 259200 && reglage('instagram_alerte') === null) {
+            regler('instagram_alerte', (string) time());
+            foreach (sql("SELECT email FROM comptes WHERE role = 'admin' AND mdp IS NOT NULL")->fetchAll() as $x) {
+                try { envoyerMail($x['email'], 'Les Reels du site ne se mettent plus à jour', ['titre' => 'Instagram à relier de nouveau', 'texte' => ['Bonjour,', 'Le site n’arrive plus à lire les Reels d’Agora depuis trois jours. Les derniers restent affichés.', 'Crée un nouvel accès chez Meta, puis colle-le dans Équipe → Instagram.'], 'bouton' => ['Ouvrir l’espace rédaction', 'https://agora-media.fr/redaction/#/equipe']]); } catch (Throwable) { /* information seulement */ }
+            }
+        }
+        return is_array($cache) ? $cache : [];
+    }
+}
+
 /* ------------------------------------------------------------ robot rédacteur
  * Sa clé ne permet qu'une chose : proposer un nouveau guide à relire, jamais le publier ni toucher à un article. */
 function reglages(): void { sql('CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)'); }
@@ -554,8 +645,8 @@ function deposerGuide(): array {
     if (lireFichierMain($chemin) !== null) throw new Refus('Un article porte déjà ce nom.', 409);
     $video = $entree['video'] ?? null;
     if ($video !== null) {
-        if (!is_array($video) || !preg_match('~^[A-Za-z0-9_-]{11}$~D', (string) ($video['id'] ?? '')) || !is_string($video['titre'] ?? null) || mb_strlen($video['titre']) > 150) throw new Refus('Vidéo invalide.');
-        $a['video'] = ['id' => $video['id'], 'titre' => htmlspecialchars($video['titre'], ENT_NOQUOTES, 'UTF-8')];
+        if (!is_array($video) || !preg_match('~^[A-Za-z0-9_-]{5,20}$~D', (string) ($video['id'] ?? '')) || !is_string($video['titre'] ?? null) || mb_strlen($video['titre']) > 150) throw new Refus('Vidéo invalide.');
+        $a['video'] = ['id' => $video['id'], 'titre' => htmlspecialchars($video['titre'], ENT_NOQUOTES, 'UTF-8'), 'source' => 'instagram'];
     }
     limiter('robot-depot', 'guide', 3, 86400);
     $date = gmdate('Y-m-d\TH:i:s\Z');
@@ -720,6 +811,29 @@ $actions = [
         }
         return ['vues' => $l];
     },
+    // liste publique des Reels : lue par la génération du site et par le robot
+    'reels' => function () { limiter('reels', ip(), 60, 3600); return ['reels' => reels()]; },
+    'instagram-etat' => function () {
+        exiger('admin');
+        return ['relie' => reglage('instagram_jeton') !== null, 'compte' => reglage('instagram_compte'), 'ok' => (int) reglage('instagram_ok'), 'nombre' => count(json_decode((string) reglage('instagram_liste'), true) ?: [])];
+    },
+    'instagram-relier' => function () {
+        $c = exiger('admin');
+        limiter('instagram', $c['id'], 10, 3600);
+        $jeton = trim(champ('jeton', 1000));
+        if (!preg_match('~^[A-Za-z0-9_.|-]{40,900}$~D', $jeton)) throw new Refus('Ce n’est pas un jeton Instagram. Copie-le en entier depuis la page de Meta.');
+        try { $m = instagram('/me', ['fields' => 'user_id,username', 'access_token' => $jeton]); $liste = listerReels($jeton); }
+        catch (RuntimeException $e) { error_log('agora: ' . $e->getMessage()); throw new Refus('Instagram refuse ce jeton. Vérifie qu’il vient d’être créé pour le compte d’Agora.', 400); }
+        regler('instagram_jeton', coffre($jeton, false));
+        regler('instagram_compte', mb_substr((string) ($m['username'] ?? ''), 0, 60));
+        regler('instagram_renouvele', (string) (time() - 604800 + 90000));   // premier renouvellement dans 25 h (minimum imposé : 24 h)
+        regler('instagram_liste', json_encode($liste, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
+        regler('instagram_quand', (string) time()); regler('instagram_ok', (string) time()); regler('instagram_alerte', null);
+        journal($c, 'Instagram relié', (string) ($m['username'] ?? ''));
+        return ['compte' => $m['username'] ?? '', 'nombre' => count($liste)];
+    },
+    'instagram-couper' => function () { $c = exiger('admin'); foreach (['jeton', 'compte', 'liste', 'quand', 'ok', 'renouvele', 'alerte'] as $k) regler('instagram_' . $k, null); journal($c, 'Instagram coupé'); return ['ok' => true]; },
+
     'robot-etat' => function () { exiger('admin'); reglages(); return ['actif' => (bool) sql("SELECT 1 FROM reglages WHERE cle = 'robot'")->fetch()]; },
     'robot-cle' => function () {
         $c = exiger('admin');
