@@ -380,7 +380,7 @@ function droitBranche(array $c, string $b): void {
 /* Introduction et questions des rubriques : texte simple, 3 questions au maximum. */
 function controlerQuestions(mixed $d): void {
     $cles = is_array($d) ? array_map(nfc(...), array_map(strval(...), array_keys($d))) : [];
-    sort($cles); $attendues = RUBRIQUES; sort($attendues);
+    sort($cles); $attendues = [...RUBRIQUES, 'tous-les-articles']; sort($attendues);
     if ($cles !== $attendues) throw new Refus('Questions invalides.');
     $simple = fn ($v, int $max): bool => is_string($v) && mb_strlen($v) <= $max && !preg_match('/[<>]/', $v);
     foreach ($d as $r) {

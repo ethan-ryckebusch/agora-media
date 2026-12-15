@@ -1354,9 +1354,11 @@
   var FICHIER_QUESTIONS = '_contenu/rubriques.json';
   var QUESTIONS_MAX = 3;
 
+  var PAGES_QUESTIONS = Object.assign({}, RUBRIQUES, { 'tous-les-articles': 'Tous les articles' });
+
   function vueQuestions(cle) {
     if (!estChef()) { location.hash = '#/'; return; }
-    var rubrique = RUBRIQUES[cle] ? cle : Object.keys(RUBRIQUES)[0];
+    var rubrique = PAGES_QUESTIONS[cle] ? cle : Object.keys(PAGES_QUESTIONS)[0];
     afficher(h('p', { class: 'r-chargement', text: 'Chargement des questions…' }));
     Promise.all([lireJSON(FICHIER_QUESTIONS), chargerArticles()]).then(function (r) {
       var initial = r[0][rubrique], articles = r[1].filter(function (a) { return a.publie !== false; });
@@ -1418,7 +1420,7 @@
         }
         var nouveau = { intro: intro.value.trim(), questions: questions };
         if (JSON.stringify(nouveau) === depart) { toast('Rien n’a changé.'); return; }
-        confirmer('Publier ces changements ?', 'La page « ' + RUBRIQUES[rubrique] + ' » sera à jour sur agora-media.fr d’ici 1 à 2 minutes.', 'Publier').then(function (oui) {
+        confirmer('Publier ces changements ?', 'La page « ' + PAGES_QUESTIONS[rubrique] + ' » sera à jour sur agora-media.fr d’ici 1 à 2 minutes.', 'Publier').then(function (oui) {
           if (!oui) return;
           var branche = 'redaction/questions-' + ascii(rubrique.normalize('NFD').replace(/[\u0300-\u036f]/g, '')) + '-' + Date.now().toString(36);
           etat.textContent = 'Enregistrement…';
@@ -1428,10 +1430,10 @@
           occupe(bouton, lireJSON(FICHIER_QUESTIONS).then(function (actuel) {
             if (JSON.stringify(actuel[rubrique]) !== depart) throw new Error('Quelqu’un vient de modifier cette rubrique. Copie tes textes, recharge la page, puis recommence.');
             actuel[rubrique] = nouveau;
-            return commit(branche, [{ chemin: FICHIER_QUESTIONS, contenu: JSON.stringify(actuel, null, 1) + '\n' }], 'Questions : ' + RUBRIQUES[rubrique] + '\n\nModifié par ' + session.nom + '.');
+            return commit(branche, [{ chemin: FICHIER_QUESTIONS, contenu: JSON.stringify(actuel, null, 1) + '\n' }], 'Questions : ' + PAGES_QUESTIONS[rubrique] + '\n\nModifié par ' + session.nom + '.');
           }).then(function () {
             envoyee = true;
-            return proposer(branche, 'Questions : ' + RUBRIQUES[rubrique]);
+            return proposer(branche, 'Questions : ' + PAGES_QUESTIONS[rubrique]);
           }).then(function (pr) {
             return publier({ type: 'questions', pr: pr, branche: branche }, function (m) { etat.textContent = m; });
           }).then(function () {
@@ -1449,11 +1451,11 @@
 
       afficher(
         h('h1', { class: 'r-titre-page', text: 'Questions des rubriques' }),
-        h('p', { class: 'r-sous-titre', text: 'L’introduction, affichée sous le titre de la rubrique, et les trois questions de la FAQ, sous les articles.' }),
-        h('nav', { class: 'r-onglets', 'aria-label': 'Rubrique' }, Object.keys(RUBRIQUES).map(function (k) {
-          return h('a', { class: 'r-btn ' + (k === rubrique ? '' : 'r-btn--clair'), href: '#/questions/' + encodeURIComponent(k), 'aria-current': k === rubrique ? 'page' : null }, RUBRIQUES[k]);
+        h('p', { class: 'r-sous-titre', text: 'L’introduction, affichée sous le titre, et les trois questions de la FAQ, sous les articles.' }),
+        h('nav', { class: 'r-onglets', 'aria-label': 'Page' }, Object.keys(PAGES_QUESTIONS).map(function (k) {
+          return h('a', { class: 'r-btn ' + (k === rubrique ? '' : 'r-btn--clair'), href: '#/questions/' + encodeURIComponent(k), 'aria-current': k === rubrique ? 'page' : null }, PAGES_QUESTIONS[k]);
         })),
-        h('div', { class: 'r-carte' }, champ('Introduction', intro, 'Une ou deux phrases sous le titre de la rubrique.')),
+        h('div', { class: 'r-carte' }, champ('Introduction', intro, 'Une ou deux phrases sous le titre de la page. Laisse vide pour ne rien afficher.')),
         blocs.map(function (b) { return b.element; }),
         err,
         h('div', { class: 'r-carte r-actions r-actions--fin u-collant' }, etat,

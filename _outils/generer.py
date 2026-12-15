@@ -42,6 +42,7 @@ RUBRIQUES = {
     "histoire": "Histoire",
     "institutions": "Institutions",
 }
+TOUS = "tous-les-articles"   # cette page a aussi ses questions et ses numéros de page
 QUESTIONS_MAX = 3
 PAR_PAGE = 9        # articles par page dans une rubrique
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin",
@@ -391,10 +392,10 @@ def remplacer_zone(fichier, debut, fin, contenu):
         fichier.write_text(nouveau, encoding="utf-8")
 
 
-def grille(fichier, liste):
+def grille(fichier, liste, fin="      </div>\n    </div>\n  </section>"):
     # du plus récent au plus ancien (date de publication), à la demande d'Ethan
     contenu = "\n" + "\n".join(carte_liste(a) for a in sorted(liste, key=lambda a: a["publication"], reverse=True)) + "\n"
-    remplacer_zone(fichier, '<div class="post-list">\n', "      </div>\n    </div>\n  </section>", contenu)
+    remplacer_zone(fichier, '<div class="post-list">\n', fin, contenu)
 
 
 # ---------------------------------------------- questions des rubriques
@@ -403,8 +404,8 @@ def valider_rubriques(donnees):
     """Même principe que pour les articles : une donnée malformée bloque la publication."""
     def non(msg):
         sys.exit(f"Questions des rubriques refusées : {msg}")
-    if not isinstance(donnees, dict) or set(donnees) != set(RUBRIQUES):
-        non("il faut exactement les cinq rubriques")
+    if not isinstance(donnees, dict) or set(donnees) != {*RUBRIQUES, TOUS}:
+        non("il faut exactement les cinq rubriques et « tous-les-articles »")
     for r, d in donnees.items():
         if not isinstance(d, dict) or not isinstance(d.get("intro"), str) or not isinstance(d.get("questions"), list):
             non(f"{r} : format invalide")
@@ -437,6 +438,9 @@ def bloc_faq(d, articles):
     return "\n".join(lignes + ["        </div>", "      </section>", "      "])
 
 
+FIN_GRILLE = "      </div>\n      <!-- suite:debut -->"
+
+
 def page_rubrique(slug, d, liste, articles):
     """Introduction, articles, FAQ. Tous les articles sont dans la page : site.js n'en
     affiche que PAR_PAGE à la fois et crée les numéros « ‹ 1 2 3 › » chez le visiteur."""
@@ -444,8 +448,7 @@ def page_rubrique(slug, d, liste, articles):
     intro = texte(d["intro"].strip())
     remplacer_zone(page, "<!-- intro:debut -->", "<!-- intro:fin -->",
                    f'\n      <p class="category-intro">{intro}</p>\n      ' if intro else "")
-    cartes = "\n" + "\n".join(carte_liste(a) for a in sorted(liste, key=lambda a: a["publication"], reverse=True)) + "\n"
-    remplacer_zone(page, '<div class="post-list">\n', "      </div>\n      <!-- suite:debut -->", cartes)
+    grille(page, liste, FIN_GRILLE)
     remplacer_zone(page, "<!-- suite:debut -->", "<!-- suite:fin -->",
                    f'\n      <nav class="pagination" aria-label="Pages d’articles" data-par-page="{PAR_PAGE}" hidden></nav>'
                    + bloc_faq(d, articles))
@@ -528,7 +531,7 @@ def main():
             page.unlink()
 
     # grilles
-    grille(RACINE / "tous-les-articles.html", publies)
+    page_rubrique(TOUS, rubriques[TOUS], publies, articles)
     grille(RACINE / "à-la-une.html", [a for a in publies if a.get("a_la_une")])
     for slug in RUBRIQUES:
         page_rubrique(slug, rubriques[slug], [a for a in publies if any(k == slug for k, _ in a["categories"])], articles)

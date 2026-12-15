@@ -128,5 +128,31 @@
     "relire": ""
    }
   ]
+ },
+ "tous-les-articles": {
+  "intro": "",
+  "questions": [
+   {
+    "question": "Par où commencer pour comprendre la politique ?",
+    "reponse": "Par les bases : qui décide, et comment on vote. Ensuite, partez d’un mot entendu dans l’actualité, comme la dette ou le 49.3, et cherchez ce qu’il veut dire. Comparez toujours plusieurs sources avant de vous faire un avis.",
+    "article": "le-49-3-c-est-quoi-et-comment-ça-marche",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "C’est quoi la vulgarisation politique ?",
+    "reponse": "C’est expliquer la politique avec des mots simples, sans la déformer. Le but : permettre à chacun de comprendre une loi, une élection ou un débat, même sans connaissances au départ.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   },
+   {
+    "question": "Agora est-il un média neutre ?",
+    "reponse": "C’est notre objectif : expliquer la politique sans parti pris, en partant des faits et en donnant des clés pour comprendre. À chacun ensuite de se forger sa propre opinion.",
+    "article": "",
+    "source": "",
+    "relire": ""
+   }
+  ]
  }
 }
