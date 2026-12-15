@@ -81,23 +81,17 @@
   try { navigator.sendBeacon('https://www.agora-media.fr/api/vue', new Blob([decodeURIComponent(m[1]).normalize('NFC')], { type: 'text/plain' })); } catch (e) {}
 })();
 
-/* ------------------------------------- Reels Instagram : accord et lecteur */
-var agoraReels = (function () {
-  /* Accord du visiteur pour Instagram : donné avec les cookies (analytics.js). S'il ne les a
+/* ------------------------------------------- Accord du visiteur pour YouTube */
+var agoraYoutube = (function () {
+  /* Accord du visiteur pour YouTube : donné avec les cookies (analytics.js). S'il ne les a
      pas acceptés, on le redemande pour les vidéos seulement ; ce choix est retenu 6 mois
      et retiré par « Gestion des cookies » > Refuser. */
-  var CLE = 'agora-instagram';
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-  function adresse(id) { return 'https://www.instagram.com/reel/' + encodeURIComponent(id) + '/'; }
-  function accepte() {
+  var CLE_YOUTUBE = 'agora-youtube';
+  function youtubeAccepte() {
     if (window.agoraConsentement && window.agoraConsentement() === 'oui') return true;
-    try { return Date.now() - Number(localStorage.getItem(CLE)) < 1000 * 60 * 60 * 24 * 182; } catch (e) { return false; }
+    try { return Date.now() - Number(localStorage.getItem(CLE_YOUTUBE)) < 1000 * 60 * 60 * 24 * 182; } catch (e) { return false; }
   }
-  function demander(id, lire, annuler) {
+  function demanderYoutube(lire, annuler) {
     var ancienne = document.querySelector('.cookies--video');
     if (ancienne) ancienne.remove();
     var focus = document.activeElement;
@@ -108,11 +102,10 @@ var agoraReels = (function () {
     boite.innerHTML =
       '<div class="cookies__inner">' +
         '<button type="button" class="cookies__fermer" data-video="non" aria-label="Fermer sans lire la vidéo">×</button>' +
-        '<p class="cookies__titre" id="video-titre">Lire cette vidéo Instagram ici ?</p>' +
-        '<p class="cookies__texte">La vidéo est hébergée par Instagram (Meta). En la lisant, vous acceptez que Meta ' +
+        '<p class="cookies__titre" id="video-titre">Lire cette vidéo sur YouTube ?</p>' +
+        '<p class="cookies__texte">La vidéo est hébergée par YouTube (Google). En la lisant, vous acceptez que Google ' +
         'reçoive votre adresse IP et puisse déposer des cookies. Votre choix est retenu 6 mois ; vous pouvez le retirer ' +
-        'via « Gestion des cookies » en bas de page. Vous pouvez aussi ' +
-        '<a href="' + adresse(id) + '" target="_blank" rel="noopener">la regarder sur Instagram</a>.</p>' +
+        'via « Gestion des cookies » en bas de page.</p>' +
         '<div class="cookies__actions">' +
           '<button type="button" class="cookies__btn" data-video="non">Refuser</button>' +
           '<button type="button" class="cookies__btn" data-video="oui">Accepter et lire</button>' +
@@ -122,7 +115,7 @@ var agoraReels = (function () {
       boite.remove();
       if (focus && focus.focus) focus.focus();
       if (!oui) { annuler(); return; }
-      try { localStorage.setItem(CLE, String(Date.now())); } catch (e) {}
+      try { localStorage.setItem(CLE_YOUTUBE, String(Date.now())); } catch (e) {}
       lire();
     }
     boite.addEventListener('click', function (e) {
@@ -134,54 +127,34 @@ var agoraReels = (function () {
     boite.querySelector('.cookies__btn').focus();
   }
 
-  /* Lecteur officiel d'Instagram, en grand */
-  function lecteur(id, titre, origine, fini) {
-    var fond = document.createElement('div');
-    fond.className = 'shorts-lecteur';
-    fond.setAttribute('role', 'dialog');
-    fond.setAttribute('aria-modal', 'true');
-    fond.setAttribute('aria-label', titre);
-    fond.innerHTML = '<div class="shorts-lecteur__cadre">' +
-      '<button type="button" class="shorts-lecteur__fermer" aria-label="Fermer la vidéo">×</button>' +
-      '<iframe src="' + adresse(id) + 'embed/" title="' + esc(titre) + '" referrerpolicy="strict-origin-when-cross-origin" ' +
-      'allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></div>';
-    // La vignette (servie par le site) reste visible le temps qu'Instagram se charge
-    var cadre = fond.querySelector('.shorts-lecteur__cadre'), vignette = origine && origine.querySelector('img');
-    if (vignette) cadre.style.backgroundImage = 'url("' + vignette.src + '")';
-    fond.querySelector('iframe').addEventListener('load', function () { cadre.style.backgroundImage = ''; this.style.background = '#fff'; });
-    function fermer() {
-      fond.remove();
-      document.removeEventListener('keydown', touche);
-      document.documentElement.classList.remove('shorts-lecteur-ouvert');
-      if (origine && origine.focus) origine.focus({ preventScroll: true });
-      fini();
-    }
-    function touche(e) { if (e.key === 'Escape') fermer(); }
-    fond.addEventListener('click', function (e) { if (e.target === fond || e.target.closest('.shorts-lecteur__fermer')) fermer(); });
-    document.addEventListener('keydown', touche);
-    document.body.appendChild(fond);
-    document.documentElement.classList.add('shorts-lecteur-ouvert');
-    fond.querySelector('.shorts-lecteur__fermer').focus();
-  }
-
-  /* Ouvre un Reel, après accord. « fini » est appelé à la fermeture ou au refus. */
-  function ouvrir(bouton, fini) {
-    var id = bouton.getAttribute('data-videoid'), titre = bouton.getAttribute('data-titre') || 'Vidéo d’Agora';
-    var lire = function () { lecteur(id, titre, bouton, fini); };
-    if (accepte()) lire(); else demander(id, lire, fini);
-  }
-  return { ouvrir: ouvrir, esc: esc };
+  return { accepte: youtubeAccepte, demander: demanderYoutube };
 })();
 
-/* ---------------------------------------------- Reel intégré à un article */
-document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
-  bouton.addEventListener('click', function () { agoraReels.ouvrir(bouton, function () {}); });
-});
+/* ---------------------------------------------- Vidéo intégrée à un article */
+(function () {
+  document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
+    function lire() {
+      var cadre = document.createElement('iframe');
+      cadre.referrerPolicy = 'strict-origin-when-cross-origin';   /* sans l'adresse du site, YouTube refuse (erreur 153) */
+      cadre.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(bouton.getAttribute('data-videoid')) + '?autoplay=1&rel=0';
+      cadre.title = bouton.getAttribute('aria-label');
+      cadre.allow = 'autoplay; encrypted-media';
+      cadre.allowFullscreen = true;
+      var boite = document.createElement('div');
+      boite.className = 'shorts__item article-video__lire';
+      boite.appendChild(cadre);
+      bouton.replaceWith(boite);
+    }
+    bouton.addEventListener('click', function () {
+      if (agoraYoutube.accepte()) lire(); else agoraYoutube.demander(lire, function () {});
+    });
+  });
+})();
 
-/* ---------------------------------- Carrousel des derniers Reels Instagram
+/* ------------------------- Carrousel des dernières vidéos de la chaîne YouTube
    La liste et les vignettes sont servies par le site lui-même (récupérées par
-   _outils/reels.py à la publication) : le navigateur du visiteur ne contacte
-   Instagram qu'après son accord, au moment de lire une vidéo (RGPD).
+   _outils/videos.py à la publication) : le navigateur du visiteur ne contacte
+   YouTube qu'après son accord, au moment de lire une vidéo (RGPD).
    Défilement automatique en boucle, qui s'efface devant le visiteur : il s'arrête
    au survol, au toucher ou au clavier, reprend après un court délai, et ne tourne
    pas quand le carrousel est hors de l'écran ou que l'appareil demande moins
@@ -196,9 +169,13 @@ document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
   var calme = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var visible = true, pauseJusqua = 0, survol = false, lecteurOuvert = false, position = 0;
 
-  var esc = agoraReels.esc;
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
 
-  fetch('assets/reels/reels.json')
+  fetch('assets/videos/videos.json')
     .then(function (res) {
       if (!res.ok) throw new Error('liste de vidéos indisponible');
       return res.json();
@@ -208,16 +185,13 @@ document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
       if (!videos.length) throw new Error('flux vide');
       // Trois copies pour que la boucle paraisse sans fin ; seules les vignettes de la
       // première copie sont lues par les lecteurs d'écran et accessibles au clavier.
-      // Une copie doit être plus large que l'écran : une liste courte est répétée.
-      var uniques = videos.length, base = videos;
-      while (videos.length * 152 < 2600) videos = videos.concat(base);
       var html = '';
       for (var copie = 0; copie < 3; copie++) {
-        html += videos.map(function (v, rang) {
+        html += videos.map(function (v) {
           var id = esc(v.id), titre = esc(v.titre);
           return '<button type="button" class="shorts__item" data-videoid="' + id + '" data-titre="' + titre + '"' +
-            (copie || rang >= uniques ? ' tabindex="-1" aria-hidden="true"' : ' aria-label="Lire la vidéo : ' + titre + '"') + '>' +
-            '<img src="assets/reels/' + id + '.jpg" alt="" loading="lazy" decoding="async" width="140" height="250">' +
+            (copie ? ' tabindex="-1" aria-hidden="true"' : ' aria-label="Lire la vidéo : ' + titre + '"') + '>' +
+            '<img src="assets/videos/' + id + '.jpg" alt="" loading="lazy" decoding="async" width="140" height="250">' +
             '<span class="shorts__play"></span></button>';
         }).join('');
       }
@@ -269,8 +243,8 @@ document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
     track.addEventListener('click', function (e) {
       var b = e.target.closest('.shorts__item');
       if (!b || aGlisse) { aGlisse = false; return; }
-      lecteurOuvert = true;
-      agoraReels.ouvrir(b, function () { lecteurOuvert = false; pause(); });
+      var ouvrir = function () { ouvrirLecteur(b.getAttribute('data-videoid'), b.getAttribute('data-titre'), b); };
+      if (agoraYoutube.accepte()) ouvrir(); else { lecteurOuvert = true; agoraYoutube.demander(function () { lecteurOuvert = false; ouvrir(); }, function () { lecteurOuvert = false; pause(); }); }
     });
 
     if ('IntersectionObserver' in window) {
@@ -292,5 +266,32 @@ document.querySelectorAll('.article-video__lire').forEach(function (bouton) {
       avant = maintenant;
       requestAnimationFrame(etape);
     })(performance.now());
+  }
+
+  /* Lecteur en grand, au format vertical des Shorts */
+  function ouvrirLecteur(id, titre, origine) {
+    lecteurOuvert = true;
+    var fond = document.createElement('div');
+    fond.className = 'shorts-lecteur';
+    fond.setAttribute('role', 'dialog');
+    fond.setAttribute('aria-modal', 'true');
+    fond.setAttribute('aria-label', titre);
+    fond.innerHTML = '<div class="shorts-lecteur__cadre">' +
+      '<button type="button" class="shorts-lecteur__fermer" aria-label="Fermer la vidéo">×</button>' +
+      '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&rel=0&playsinline=1" ' +
+      'title="' + esc(titre) + '" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe></div>';
+    function fermer() {
+      fond.remove();
+      document.removeEventListener('keydown', touche);
+      document.documentElement.classList.remove('shorts-lecteur-ouvert');
+      lecteurOuvert = false; pause();
+      if (origine && origine.focus) origine.focus({ preventScroll: true });
+    }
+    function touche(e) { if (e.key === 'Escape') fermer(); }
+    fond.addEventListener('click', function (e) { if (e.target === fond || e.target.closest('.shorts-lecteur__fermer')) fermer(); });
+    document.addEventListener('keydown', touche);
+    document.body.appendChild(fond);
+    document.documentElement.classList.add('shorts-lecteur-ouvert');
+    fond.querySelector('.shorts-lecteur__fermer').focus();
   }
 })();

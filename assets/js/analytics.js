@@ -45,15 +45,15 @@
   }
 
   function enregistrer(choix) {
-    ecrire({ choix: choix, date: Date.now(), version: 3 });
+    ecrire({ choix: choix, date: Date.now(), version: 2 });
   }
 
-  /* Utilisé par le carrousel vidéo (site.js) : accepter les cookies vaut accord pour Instagram.
-     Un « oui » donné avant qu'Instagram soit annoncé (version 3) ne vaut que pour la mesure
+  /* Utilisé par le carrousel vidéo (site.js) : accepter les cookies vaut accord pour YouTube.
+     Un « oui » donné avant que YouTube soit annoncé (version 2) ne vaut que pour la mesure
      d'audience : la bannière n'est pas réaffichée, la question est posée au clic sur une vidéo. */
   window.agoraConsentement = function () {
     var c = lireTout();
-    return c && (c.choix === 'non' || c.version === 3) ? c.choix : null;
+    return c && (c.choix === 'non' || c.version === 2) ? c.choix : null;
   };
 
   var gaCharge = false;
@@ -98,8 +98,8 @@
       chargerAnalytics();
     } else {
       effacerCookiesGA();
-      try { localStorage.removeItem('agora-instagram'); localStorage.removeItem('agora-youtube'); } catch (e) {}   // accord Instagram retiré aussi
-      if ((avant === 'oui' && gaCharge) || document.querySelector('.shorts-lecteur')) location.reload();   // décharge GA et Instagram
+      try { localStorage.removeItem('agora-youtube'); } catch (e) {}   // accord YouTube retiré aussi
+      if ((avant === 'oui' && gaCharge) || document.querySelector('.shorts__player')) location.reload();   // décharge GA et YouTube
     }
   }
 
@@ -115,7 +115,7 @@
         '<button type="button" class="cookies__fermer" aria-label="' + (lireChoix() ? 'Fermer' : 'Fermer et refuser') + '">×</button>' +
         '<p class="cookies__titre" id="cookies-titre">Des cookies pour mieux vous connaître ?</p>' +
         '<p class="cookies__texte">Avec votre accord, nous utilisons Google Analytics pour mesurer ' +
-        'l’audience du site, et Instagram (Meta) pour lire nos vidéos directement ici. ' +
+        'l’audience du site, et YouTube (Google) pour lire nos vidéos directement ici. ' +
         (lireChoix() ? '' : 'Fermer cette fenêtre revient à refuser. ') +
         'Vous pouvez changer d’avis à tout moment via « Gestion des cookies » en bas de page. ' +
         '<a href="/politique-confidentialité">Politique de confidentialité</a></p>' +

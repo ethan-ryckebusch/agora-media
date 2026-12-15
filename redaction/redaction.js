@@ -566,10 +566,10 @@
       blocs.splice(k < 0 ? blocs.length : k + 1, 0, fig);
       corps = blocs.join('\n\n');
     }
-    if (a.video && a.video.source === 'instagram') {
+    if (a.video) {
       var parts = corps.split('\n\n'), titres = [];
       parts.forEach(function (x, i) { if (/^\s*<h2>/.test(x)) titres.push(i); });
-      parts.splice(titres.length > 1 ? titres[1] : parts.length, 0, '<figure class="article-video"><a class="shorts__item article-video__lire" href="https://www.instagram.com/reel/' + esc(a.video.id) + '/"><span class="shorts__play"></span></a><figcaption>En vidéo : ' + escTexte(texteBrut(a.video.titre)) + '</figcaption></figure>');
+      parts.splice(titres.length > 1 ? titres[1] : parts.length, 0, '<figure class="article-video"><a class="shorts__item article-video__lire" href="https://www.youtube.com/shorts/' + esc(a.video.id) + '"><span class="shorts__play"></span></a><figcaption>En vidéo : ' + escTexte(texteBrut(a.video.titre)) + '</figcaption></figure>');
       corps = parts.join('\n\n');
     }
     if (a.sources) corps += '\n      <div class="article__sources">\n' + a.sources + '\n      </div>';
@@ -949,9 +949,9 @@
     }).then(formulaire).catch(erreurVue);
   }
 
-  /* Identifiant d'un Reel Instagram à partir de son adresse. */
+  /* Identifiant d'une vidéo YouTube à partir de son adresse (shorts, watch, youtu.be). */
   function idVideo(v) {
-    var m = String(v).trim().match(/^https?:\/\/(?:www\.)?instagram\.com\/(?:[\w.]+\/)?(?:reels?|p|tv)\/([\w-]{5,20})(?:[\/?#].*)?$/);
+    var m = String(v).trim().match(/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:shorts\/|watch\?(?:[^#]*&)?v=|embed\/)|youtu\.be\/)([\w-]{11})(?:[?&#\/].*)?$/);
     return m ? m[1] : null;
   }
 
@@ -1010,8 +1010,8 @@
     cadrage.addEventListener('change', chargerImage);
 
     var anciens = !a.figure_auto && ctx.existant;
-    var videoUrl = h('input', { type: 'url', placeholder: 'https://www.instagram.com/reel/…', value: a.video && a.video.source === 'instagram' ? 'https://www.instagram.com/reel/' + a.video.id + '/' : '' });
-    var videoTitre = h('input', { type: 'text', maxlength: '120', value: a.video && a.video.source === 'instagram' ? texteBrut(a.video.titre) : '' });
+    var videoUrl = h('input', { type: 'url', placeholder: 'https://www.youtube.com/shorts/…', value: a.video ? 'https://www.youtube.com/shorts/' + a.video.id : '' });
+    var videoTitre = h('input', { type: 'text', maxlength: '120', value: a.video ? texteBrut(a.video.titre) : '' });
     [videoUrl, videoTitre].forEach(function (c) { c.addEventListener('input', function () { surModif(); }); });
     var accroche = h('input', { type: 'text', maxlength: '90', placeholder: 'Ex. : Faut-il vraiment avoir peur de la dette ?', value: texteBrut(a.accroche || '') });
     /* articles similaires : parmi les articles en ligne, rangés par rubrique */
@@ -1088,10 +1088,10 @@
       var n = JSON.parse(origine);
       delete n.slug;
       var vid = idVideo(videoUrl.value);
-      if (videoUrl.value.trim() && !vid) erreurs.push('Le lien du Reel Instagram n’est pas reconnu.');
+      if (videoUrl.value.trim() && !vid) erreurs.push('Le lien de la vidéo YouTube n’est pas reconnu.');
       if (vid && !videoTitre.value.trim()) erreurs.push('Indique le titre de la vidéo.');
       if (verifier && erreurs.length) throw erreurs;
-      if (vid) n.video = { id: vid, titre: escTexte(videoTitre.value.trim()), source: 'instagram' }; else delete n.video;
+      if (vid) n.video = { id: vid, titre: escTexte(videoTitre.value.trim()) }; else delete n.video;
       n.titre = texteBrut(a.titre).trim() === t ? a.titre : escTexte(t);
       n.rubrique = rubrique.value;
       n.auteurs = [auteur1.value].concat(auteur2.value ? [auteur2.value] : []);
@@ -1209,8 +1209,8 @@
             a.figure_auto ? champ('Crédit (obligatoire)', legende, 'Ex. : © AFP, © Wikimedia Commons, © IMAGE GÉNÉRÉE PAR IA.') : null))),
       h('div', { class: 'r-carte' },
         h('h2', { class: 'r-section-titre u-mt0', text: 'Vidéo d’Agora (facultatif)' }),
-        h('p', { class: 'r-aide u-mb12', text: 'Un Reel du compte Instagram d’Agora sur le même sujet. Il s’affiche dans l’article, après la première partie.' }),
-        h('div', { class: 'r-grille' }, champ('Lien du Reel Instagram', videoUrl), champ('Titre de la vidéo', videoTitre))),
+        h('p', { class: 'r-aide u-mb12', text: 'Une vidéo de la chaîne YouTube d’Agora sur le même sujet. Elle s’affiche dans l’article, après la première partie.' }),
+        h('div', { class: 'r-grille' }, champ('Lien YouTube', videoUrl), champ('Titre de la vidéo', videoTitre))),
       h('div', { class: 'r-carte' },
         h('h2', { class: 'r-section-titre u-mt0', text: 'Article' }),
         h('p', { class: 'r-aide u-mb12', text: '« Titre » pour une grande partie, « Partie » pour une sous-partie, « Corps » pour le texte. L’image se place automatiquement après le premier paragraphe.' }),
@@ -1500,37 +1500,10 @@
       h('div', { class: 'r-actions' }, bCle, actif ? bCouper : null), zone);
   }
 
-  /* Accès Instagram : permet au site d'afficher les derniers Reels. Le jeton part directement au serveur. */
-  function carteInstagram(e) {
-    var jeton = h('input', { type: 'text', class: 'r-masque', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'data-1p-ignore': 'true', 'data-lpignore': 'true', placeholder: 'Jeton d’accès copié depuis Meta' });
-    var b = h('button', { type: 'button', class: 'r-btn' }, e.relie ? 'Remplacer l’accès' : 'Relier Instagram');
-    b.addEventListener('click', function () {
-      if (!jeton.value.trim()) { toast('Colle d’abord le jeton copié depuis Meta.', true); return; }
-      occupe(b, api('instagram-relier', { jeton: jeton.value.trim() }).then(function (x) {
-        jeton.value = '';
-        toast('Instagram relié ✔ ' + x.nombre + ' Reels trouvés sur ' + x.compte + '.');
-        route();
-      }).catch(function (x) { toast(x.message, true); }));
-    });
-    var bCouper = h('button', { type: 'button', class: 'r-btn r-btn--rouge' }, 'Couper');
-    bCouper.addEventListener('click', function () {
-      confirmer('Couper l’accès à Instagram ?', 'Les Reels déjà affichés restent sur le site, mais les nouveaux n’arriveront plus.', 'Couper', true).then(function (oui) {
-        if (oui) occupe(bCouper, api('instagram-couper').then(function () { toast('Instagram coupé ✔'); route(); }).catch(function (x) { toast(x.message, true); }));
-      });
-    });
-    return h('div', { class: 'r-carte u-mt32' },
-      h('h2', { class: 'r-section-titre u-mt0', text: 'Instagram' }),
-      h('p', { class: 'r-aide u-mb12', text: e.relie
-        ? 'Relié à ' + (e.compte || 'Instagram') + ' · ' + e.nombre + ' Reels · dernière lecture réussie le ' + new Date(e.ok * 1000).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' }) + '. L’accès se renouvelle tout seul.'
-        : 'Pas encore relié. Une fois l’accès collé ici, le site affichera automatiquement les derniers Reels d’Agora.' }),
-      champ('Jeton d’accès Instagram', jeton, 'Gardé chiffré sur le serveur, il n’est plus jamais affiché.'),
-      h('div', { class: 'r-actions u-mt18' }, b, e.relie ? bCouper : null));
-  }
-
   function vueEquipe() {
     if (!estAdmin()) { location.hash = '#/'; return; }
     afficher(h('p', { class: 'r-chargement', text: 'Chargement de l’équipe…' }));
-    Promise.all([api('equipe'), chargerEquipe(true), api('robot-etat').catch(function () { return null; }), api('instagram-etat').catch(function () { return null; })]).then(function (r) {
+    Promise.all([api('equipe'), chargerEquipe(true), api('robot-etat').catch(function () { return null; })]).then(function (r) {
       var comptes = r[0].comptes, journal = r[0].journal, equipe = r[1];
       var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
       var nom = h('input', { type: 'text', maxlength: '80' });
@@ -1608,7 +1581,6 @@
           infoAdmin,
           zoneAuteur = h('div', { class: 'r-grille r-grille--3 u-mt18' }, champ('Rédacteur', auteurExistant, 'Choisis son nom s’il a déjà des articles sur le site.'), champ('Poste affiché', poste), champ('LinkedIn (facultatif)', linkedin)),
           h('div', { class: 'r-actions u-mt18' }, bAjouter, etat)),
-        r[3] ? carteInstagram(r[3]) : null,
         r[2] ? carteRobot(r[2].actif) : null,
         h('h2', { class: 'r-section-titre', text: 'Dernières actions' }),
         h('div', { class: 'r-carte' }, h('ul', null, journal.map(function (j) {

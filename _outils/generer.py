@@ -144,7 +144,7 @@ SLUG = re.compile(r"^[\w-]+$")
 IMAGE = re.compile(r"^assets/img/articles/[\w.-]+\.(jpe?g|png|webp|avif)$", re.I)
 
 
-VIDEO = re.compile(r"^[A-Za-z0-9_-]{5,20}$")
+VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
 def attend_photo(a):
@@ -281,13 +281,13 @@ def figure(a):
 
 
 def figure_video(v):
-    """Vignette servie par le site ; Instagram n'est contacté qu'au clic, après accord (site.js)."""
-    if not (RACINE / f"assets/reels/{v['id']}.jpg").exists():
+    """Vignette servie par le site ; YouTube n'est contacté qu'au clic, après accord (site.js)."""
+    if not (RACINE / f"assets/videos/{v['id']}.jpg").exists():
         return ""   # vignette pas encore récupérée : la vidéo apparaîtra à la prochaine génération
     titre = attribut(v["titre"])
     return (f'      <figure class="article-video">\n'
-            f'        <button type="button" class="shorts__item article-video__lire" data-videoid="{v["id"]}" data-titre="{titre}" aria-label="Lire la vidéo : {titre}">'
-            f'<img src="../assets/reels/{v["id"]}.jpg" alt=""><span class="shorts__play"></span></button>\n'
+            f'        <button type="button" class="shorts__item article-video__lire" data-videoid="{v["id"]}" aria-label="Lire la vidéo : {titre}">'
+            f'<img src="../assets/videos/{v["id"]}.jpg" alt=""><span class="shorts__play"></span></button>\n'
             f'        <figcaption>En vidéo : {texte(v["titre"])}</figcaption>\n      </figure>')
 
 
@@ -299,7 +299,7 @@ def corps_article(a):
         k = next((i for i, x in enumerate(blocs) if x.lstrip().startswith("<p>")), len(blocs) - 1)
         blocs.insert(k + 1, figure(a))
         corps = "\n\n".join(blocs)
-    if (a.get("video") or {}).get("source") == "instagram":
+    if a.get("video"):
         # vidéo d'Agora : à la fin de la première partie (avant le deuxième intertitre)
         blocs = corps.split("\n\n")
         titres = [i for i, x in enumerate(blocs) if x.lstrip().startswith("<h2>")]

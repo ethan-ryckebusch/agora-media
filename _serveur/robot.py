@@ -4,12 +4,12 @@
     python3 _serveur/robot.py cle                # une fois : range la clé dans le Trousseau du Mac
     python3 _serveur/robot.py verifier guide.json   # contrôle le guide sans l'envoyer
     python3 _serveur/robot.py deposer guide.json    # contrôle, puis l'envoie dans « À relire »
-    python3 _serveur/robot.py videos                # liste les Reels Instagram d'Agora
+    python3 _serveur/robot.py videos                # liste les vidéos YouTube d'Agora
 """
 import json, re, subprocess, sys, unicodedata
 from urllib import error, request
 
-SERVEUR = "https://www.agora-media.fr/api/"
+SERVEUR = "https://www.agora-media.fr/api/robot"
 TROUSSEAU = ["-a", "agora", "-s", "agora-robot-redacteur"]
 BALISES = {"p", "h2", "h3", "strong", "em", "ul", "li", "a"}
 CHAMPS = ("titre", "chapo", "rubrique", "tags", "corps", "sources", "image_alt", "fiche_relecture")
@@ -22,8 +22,8 @@ def cle():
     return r.stdout.strip()
 
 
-def appeler(corps, jeton, action="robot"):
-    q = request.Request(SERVEUR + action, json.dumps(corps).encode(), {"Origin": "https://agora-media.fr", "X-Agora": "1",
+def appeler(corps, jeton):
+    q = request.Request(SERVEUR, json.dumps(corps).encode(), {"Origin": "https://agora-media.fr", "X-Agora": "1",
         "X-Agora-Robot": jeton, "Content-Type": "application/json", "User-Agent": "agora-robot"})
     try:
         return json.load(request.urlopen(q, timeout=90))
@@ -35,8 +35,29 @@ def appeler(corps, jeton, action="robot"):
 
 
 def videos():
-    """Reels d'Agora : {identifiant: (titre, date)}."""
-    return {x["id"]: (x["titre"], str(x.get("date", ""))[:10]) for x in appeler({}, "", "reels")["reels"]}
+    """Vidéos de la chaîne d'Agora : {identifiant: titre}."""
+    q = request.Request("https://www.youtube.com/@media_agora/shorts", headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "fr", "Cookie": "SOCS=CAI"})
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", request.urlopen(q, timeout=30).read().decode("utf-8", "replace"), re.S)
+    liste = {}
+
+    def parcourir(o):
+        if isinstance(o, dict):
+            s = o.get("shortsLockupViewModel")
+            if s:
+                i = re.search(r'"videoId": "([\w-]{11})"', json.dumps(s))
+                t = s.get("overlayMetadata", {}).get("primaryText", {}).get("content")
+                if i and t:
+                    liste[i[1]] = re.sub(r"\s*#\w+", "", t).strip()
+            for v in o.values():
+                parcourir(v)
+        elif isinstance(o, list):
+            for v in o:
+                parcourir(v)
+    if m:
+        parcourir(json.loads(m[1]))
+    if not liste:
+        sys.exit("Impossible de lire la chaîne YouTube pour le moment.")
+    return liste
 
 
 def slugifier(t):
@@ -69,7 +90,7 @@ def controler(chemin):
         pb.append("chaque source doit avoir un lien cliquable")
     v = g.get("video")
     if v and (not isinstance(v, dict) or not v.get("titre") or v.get("id") not in videos()):
-        pb.append("la vidéo n'est pas un Reel d'Agora (commande « videos »)")
+        pb.append("la vidéo n'est pas sur la chaîne YouTube d'Agora")
     if pb:
         sys.exit("Guide à corriger :\n- " + "\n- ".join(pb))
     print(f"Guide valide : {mots} mots.")
@@ -87,11 +108,8 @@ def main():
         subprocess.run(["security", "add-generic-password", "-U", *TROUSSEAU, "-w", v], check=True)
         print("Robot relié à l'espace rédaction.")
     elif action == "videos":
-        liste = videos()
-        for i, (t, d) in liste.items():
-            print(i, "|", d, "|", t)
-        if not liste:
-            print("Aucun Reel disponible : ne mets pas de champ « video ».")
+        for i, t in videos().items():
+            print(i, "|", t)
     elif action in ("verifier", "deposer") and len(sys.argv) == 3:
         g = controler(sys.argv[2])
         if action == "deposer":
