@@ -23,6 +23,7 @@ import html
 import unicodedata
 import json
 import re
+import subprocess
 import sys
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -554,6 +555,40 @@ def balises_news(a):
             f"    </news:news>")
 
 
+def derniere_modification(fichier, extraire):
+    """Date du dernier changement réel d'un contenu, d'après l'historique du site.
+
+    `extraire` isole ce qui compte (le texte, une rubrique) : une retouche technique du
+    même fichier ne change pas la date, car Google ne se fie qu'aux dates exactes.
+    Sans historique complet, renvoie None : mieux vaut aucune date qu'une date fausse."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=RACINE, capture_output=True, check=True).stdout.decode("utf-8")
+    try:
+        if git("rev-parse", "--is-shallow-repository").strip() != "false":
+            return None
+        versions = [v.split(" ", 1) for v in git("log", "--format=%H %cI", "--", fichier).splitlines()]
+        date = actuel = None
+        for commit, quand in versions:
+            try:
+                contenu = extraire(git("show", f"{commit}:{fichier}"))
+            except (subprocess.CalledProcessError, ValueError):
+                contenu = None   # fichier absent ou illisible dans cette version
+            if date is None:
+                actuel = contenu
+            elif contenu != actuel:
+                break
+            date = quand
+        return lire_date(date) if actuel and date else None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def texte_principal(src):
+    """Le texte lu par les visiteurs, sans balises ni mise en forme."""
+    m = re.search(r"<main.*?</main>", src, re.S)
+    return " ".join(re.sub(r"<[^>]+>", " ", m[0]).split()) if m else None
+
+
 def sitemap(pages, articles):
     """Un seul sitemap : toutes les pages, avec les balises Google Actualités pour les
     articles des 2 derniers jours (un sitemap d'actualités séparé serait souvent vide,
@@ -564,6 +599,7 @@ def sitemap(pages, articles):
     recents = {"/article/" + a["slug"]: a for a in articles if a["publication"] >= limite}
     def recent(filtre=lambda a: True):
         return max((a["modification"] for a in articles if filtre(a)), default=None)
+    AVEC_FAQ = {*RUBRIQUES, "tous-les-articles", "à-propos"}
     une = {s for s, d in donnees_articles().items() if d.get("a_la_une")}
     mod = {"/article/" + a["slug"]: a["modification"] for a in articles}
     lignes = ['<?xml version="1.0" encoding="UTF-8"?>',
@@ -581,6 +617,12 @@ def sitemap(pages, articles):
             d = recent(lambda a: RUBRIQUES[nom] in a["rubriques"])
         elif nom in AUTEURS:
             d = recent(lambda a: nom in a["auteurs"])
+        # introduction et FAQ de la page, puis texte des pages sans article
+        autres = [derniere_modification("_contenu/rubriques.json", lambda s: json.loads(s).get(nom))] \
+            if nom in AVEC_FAQ else []
+        if c in ("/à-propos", "/contact"):
+            autres.append(derniere_modification(nom + ".html", texte_principal))
+        d = max((x for x in [d, *autres] if x), default=None)
         lignes.append(f"  <url>\n    <loc>{url(c)}</loc>" +
                       (f"\n    <lastmod>{iso(d)}</lastmod>" if d else "") +
                       (balises_news(recents[c]) if c in recents else "") + "\n  </url>")
