@@ -602,6 +602,13 @@ def sitemap(pages, articles):
     AVEC_FAQ = {*RUBRIQUES, "tous-les-articles", "à-propos"}
     une = {s for s, d in donnees_articles().items() if d.get("a_la_une")}
     mod = {"/article/" + a["slug"]: a["modification"] for a in articles}
+    # pages de mots-clés que Google peut indexer (generer.py décide lesquelles)
+    for f in sorted((RACINE / "mot-cle").glob("*.html")):
+        src = f.read_text(encoding="utf-8")
+        if '<meta name="robots" content="index, follow">' in src:
+            cites = {nfc(urllib.parse.unquote(html.unescape(s))) for s in re.findall(r'href="\.\./article/([^"#]+)"', src)}
+            mod["/mot-cle/" + f.stem] = recent(lambda a: a["slug"] in cites)
+            pages = [*pages, "/mot-cle/" + f.stem]
     lignes = ['<?xml version="1.0" encoding="UTF-8"?>',
               '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"',
               '        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">']

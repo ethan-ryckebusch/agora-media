@@ -488,12 +488,14 @@ def en_sous_dossier(page):
 
 def pages_mots_cles(publies, gabarit):
     """Une page par mot-clé, avec tous les articles qui le citent. Indexée par Google
-    à partir de 3 articles ; en dessous, elle sert aux lecteurs sans diluer le site."""
+    à partir de 3 articles ; en dessous, elle sert aux lecteurs sans diluer le site.
+    Un mot-clé du même nom qu'une rubrique n'est pas indexé : la rubrique suffit."""
     dossier = RACINE / "mot-cle"
     if dossier.exists():
         for f in dossier.glob("*.html"):
             f.unlink()
     dossier.mkdir(exist_ok=True)
+    rubriques = {slug_mot(r) for r in RUBRIQUES}
     groupes = {}
     for a in publies:
         for t in a["tags"]:
@@ -505,7 +507,8 @@ def pages_mots_cles(publies, gabarit):
         page = gabarit.replace("@@NOM@@", nom).replace("@@DESCRIPTION@@", esc(
             f"Tous les articles d’Agora sur le thème « {brut} » : comprendre la politique simplement."))
         page = page.replace("<title>" + nom + " | Agora</title>", f"<title>{nom} : nos articles | Agora</title>", 1)
-        tete = (f'<meta name="robots" content="{"index, follow" if len(liste) >= 3 else "noindex, follow"}">\n'
+        indexee = len(liste) >= 3 and s not in rubriques
+        tete = (f'<meta name="robots" content="{"index, follow" if indexee else "noindex, follow"}">\n'
                 f'<link rel="canonical" href="https://agora-media.fr/mot-cle/{s}">\n')
         page = page.replace('<link rel="icon"', tete + '<link rel="icon"', 1)
         f = dossier / f"{s}.html"
