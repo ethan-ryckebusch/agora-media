@@ -530,6 +530,30 @@ function proposition(int $n): array {
         throw new Refus('Cette proposition n’est plus valable.', 409);
     return $p;
 }
+/* Corrections demandées : e-mail à l'auteur du brouillon et aux rédacteurs qui signent l'article. */
+function prevenirCorrections(array $c, array $p, string $remarque): void {
+    try {
+        $b = $p['head']['ref'];
+        $titre = preg_replace('/^(Article|Modification) : /u', '', $p['title']);
+        $signataires = [];
+        foreach (gh('GET', repo('/compare/main...' . segments($b)))['files'] ?? [] as $f) {
+            if (!preg_match(ARTICLE, nfc($f['filename'])) || $f['status'] === 'removed') continue;
+            $a = json_decode((string) gh('GET', repo('/contents/' . segments($f['filename']) . '?ref=' . rawurlencode($b)), null, 'robot', true), true);
+            $signataires = array_merge($signataires, $a['auteurs'] ?? []);
+        }
+        $proprietaire = sql('SELECT compte FROM branches WHERE nom = ?', [$b])->fetchColumn();
+        $lignes = array_values(array_filter(array_map('trim', preg_split('/\R/u', $remarque)), fn ($l) => $l !== ''));
+        foreach (sql('SELECT * FROM comptes WHERE mdp IS NOT NULL')->fetchAll() as $x) {
+            if ($x['id'] === $c['id'] || ($x['id'] !== $proprietaire && !($x['auteur'] && in_array($x['auteur'], $signataires, true)))) continue;
+            try {
+                envoyerMail($x['email'], "Corrections demandées : $titre", ['titre' => 'Ton article est à corriger',
+                    'texte' => array_merge(["Bonjour {$x['nom']},", "{$c['nom']} a relu « $titre » et te demande des corrections :"], $lignes),
+                    'bouton' => ['Corriger mon article', 'https://agora-media.fr/redaction/#/editer/' . rawurlencode($b)],
+                    'apres' => ['Quand c’est corrigé, clique sur « Mettre à jour la proposition ».']]);
+            } catch (Throwable) { journal($c, 'e-mail de corrections non envoyé', $x['nom']); }
+        }
+    } catch (Throwable) { journal($c, 'e-mail de corrections non envoyé', $p['title']); }   // la remarque, elle, est enregistrée
+}
 function numero(): int { global $entree; $n = $entree['numero'] ?? 0; if (!is_int($n) || $n < 1) throw new Refus('Requête invalide.'); return $n; }
 
 /* Publication : contrôle de TOUS les fichiers modifiés, vérification automatique, validation, fusion. */
@@ -843,10 +867,12 @@ $actions = [
     'corrections' => function () {
         $c = exiger('chef');
         $n = numero();
-        reserveAdmin($c, proposition($n)['head']['ref']);
+        $p = proposition($n);
+        reserveAdmin($c, $p['head']['ref']);
         $r = trim(champ('remarque', 4000)) ?: throw new Refus('Écris la remarque pour le rédacteur.');
         gh('POST', repo("/pulls/$n/reviews"), ['event' => 'REQUEST_CHANGES', 'body' => $r], 'validation');
         journal($c, 'corrections demandées', "#$n");
+        prevenirCorrections($c, $p, $r);
         return ['ok' => true];
     },
     'publier' => fn () => publier(exiger('chef')),
