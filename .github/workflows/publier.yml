@@ -51,6 +51,9 @@ jobs:
           mkdir _site
           rsync -a --exclude '.git' --exclude '.github' --exclude '_*' --exclude '.DS_Store' ./ _site/
 
+      - name: Alléger les images (WebP)
+        run: python _outils/images.py _site
+
       - name: Envoyer le site généré
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

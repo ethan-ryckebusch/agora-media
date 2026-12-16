@@ -1069,7 +1069,7 @@
             ok({ base64: lecteur.result.split(',')[1], url: URL.createObjectURL(blob), largeur: lw, hauteur: lh, petite: sw < 1200 });
           };
           lecteur.readAsDataURL(blob);
-        }, 'image/jpeg', 0.84);
+        }, 'image/jpeg', 0.92);   // original soigné : la version légère (WebP) est créée à la mise en ligne
       };
       img.onerror = function () { URL.revokeObjectURL(url); ko(new Error('Image illisible.')); };
       img.src = url;
