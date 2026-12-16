@@ -191,19 +191,24 @@ p { margin: 0; }
 .r-aide { color: var(--gris); font-size: 14px; }
 
 /* ------------------------------------------------------------- éditeur */
-.r-editeur { border: 2px solid var(--ligne); border-radius: 16px; background: #fff; overflow: hidden; }
+/* pas de « overflow: hidden » : il empêcherait la barre d'outils de suivre le défilement */
+.r-editeur { border: 2px solid var(--ligne); border-radius: 16px; background: #fff; }
 .r-editeur:focus-within { border-color: var(--orange); }
 .r-barre {
-  position: sticky; top: 0; z-index: 2;
+  position: sticky; top: 10px; z-index: 2;
   display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
   padding: 8px; background: var(--cream); border-bottom: 2px solid var(--ligne);
+  border-radius: 14px 14px 0 0;
+  transition: box-shadow .2s, border-radius .2s;
 }
+.r-barre.est-detachee { border-radius: 14px; border-bottom-color: transparent; box-shadow: 0 0 0 2px var(--ligne), 0 8px 24px rgba(0, 0, 0, .14); }
 .r-outil {
   min-width: 38px; height: 36px; padding: 0 12px;
   border: 0; border-radius: 10px; background: #fff; color: var(--ink);
   font: 700 14px var(--font-body); cursor: pointer;
 }
 .r-outil:hover { background: #ffe6dc; }
+.r-outil[aria-disabled="true"] { opacity: .4; cursor: default; background: #fff; }
 .r-outil[aria-pressed="true"] { background: var(--orange); color: var(--cream); }
 .r-outil--g { font-weight: 800; }
 .r-outil--i { font-style: italic; font-family: Georgia, serif; }
@@ -227,7 +232,8 @@ p { margin: 0; }
 .r-zone figure { margin: 0 0 24px; padding: 8px; border: 2px dashed var(--ligne); border-radius: 12px; user-select: none; }
 .r-zone figure img { width: 100%; }
 .r-zone figcaption { font-size: 14px; color: var(--gris); }
-.r-zone:empty::before { content: attr(data-placeholder); color: #b3aaa1; }
+.r-zone.est-vide { position: relative; }
+.r-zone.est-vide::before { content: attr(data-placeholder); position: absolute; right: 28px; color: #b3aaa1; pointer-events: none; }
 
 /* --------------------------------------------------------------- image */
 .r-image { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 20px; align-items: start; }
@@ -306,6 +312,7 @@ p { margin: 0; }
 .u-mt24 { margin-top: 24px; }
 .u-mt32 { margin-top: 32px; }
 .u-collant { position: sticky; bottom: 12px; z-index: 3; }
+* + .r-carte.u-collant { margin-top: 24px; }   /* en bas de page, la barre ne touche pas le dernier bloc */
 
 .r-secret__mdp { user-select: all; font: inherit; }
 .r-masque { -webkit-text-security: disc; font-family: ui-monospace, Menlo, monospace; }
@@ -376,3 +383,13 @@ p { margin: 0; }
 
 /* Choix de la rubrique (page Questions) */
 .r-onglets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+
+/* téléphone : outils sur une seule ligne (à faire glisser), boutons d'enregistrement en fin de page */
+@media (max-width: 760px) {
+  .r-barre { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .r-barre::-webkit-scrollbar { display: none; }
+  .r-outil, .r-sep { flex: none; }
+  .u-collant { position: static; }
+}
+/* le cadre orange de l'éditeur signale déjà la zone active */
+.r-editeur .r-zone:focus-visible { outline: none; }

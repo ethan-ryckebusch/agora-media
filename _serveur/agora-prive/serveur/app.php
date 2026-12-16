@@ -260,6 +260,40 @@ function verifierDefi(array $types): array {
     if (sql('DELETE FROM defis WHERE id = ?', [$id])->rowCount() !== 1) throw $faux;
     return $d;
 }
+/* Lien personnel pour choisir son mot de passe : envoyé par un administrateur, valable 7 jours, une seule fois.
+   Seule son empreinte est gardée. */
+function liens(): void { sql('CREATE TABLE IF NOT EXISTS liens (h TEXT PRIMARY KEY, compte TEXT NOT NULL, expire INTEGER NOT NULL)'); }
+function lienMdp(string $compte): string {
+    liens();
+    $j = alea(24);
+    sql('DELETE FROM liens WHERE compte = ? OR expire < ?', [$compte, time()]);
+    sql('INSERT INTO liens VALUES (?, ?, ?)', [hash('sha256', $j), $compte, time() + 604800]);
+    return 'https://agora-media.fr/redaction/#/mot-de-passe/' . $j;
+}
+function compteDuLien(): array {
+    liens();
+    $j = $GLOBALS['entree']['jeton'] ?? '';
+    $c = is_string($j) && preg_match('~^[0-9a-f]{48}$~D', $j)
+        ? sql('SELECT c.* FROM liens l JOIN comptes c ON c.id = l.compte WHERE l.h = ? AND l.expire > ?', [hash('sha256', $j), time()])->fetch() : false;
+    return $c ?: throw new Refus('Ce lien n’est plus valable. Demande un nouveau lien à un administrateur d’Agora.', 403);
+}
+function envoyerLien(array $c, string $de): void {
+    envoyerMail($c['email'], 'Choisis ton mot de passe Agora', ['titre' => 'Choisis ton mot de passe',
+        'texte' => ["Bonjour {$c['nom']},", "$de t’envoie un lien personnel pour choisir un nouveau mot de passe dans l’espace rédaction d’Agora."],
+        'bouton' => ['Choisir mon mot de passe', lienMdp($c['id'])], 'apres' => ['Il est valable 7 jours et ne fonctionne qu’une fois.'],
+        'note' => ['Ne transmets ce message à personne.']]);
+}
+/* Plus aucun administrateur ne peut se connecter : déposer par FTP « secours.txt », contenant l'adresse
+   d'un administrateur, à côté de la base. Il reçoit un lien, puis le fichier est supprimé. */
+function secours(): void {
+    global $prive;
+    $f = $prive . '/secours.txt';
+    if (!is_file($f)) return;
+    $e = mb_strtolower(trim((string) file_get_contents($f, false, null, 0, 300)));
+    if (!@unlink($f)) return;
+    $c = sql("SELECT * FROM comptes WHERE email = ? AND role = 'admin'", [$e])->fetch();
+    if ($c) { envoyerLien($c, 'Le secours d’Agora'); journal($c, 'lien de secours envoyé'); }
+}
 function masquer(string $e): string { [$a, $b] = explode('@', $e, 2); return mb_substr($a, 0, 2) . '•••@' . $b; }
 
 /* ------------------------------------------------------------ envoi d'e-mails */
@@ -620,21 +654,23 @@ $actions = [
         $c = sql('SELECT * FROM comptes WHERE id = ?', [$d['compte']])->fetch() ?: throw new Refus('Code incorrect ou expiré.', 403);
         return ouvrirSession($c, ($entree['retenir'] ?? false) === true);
     },
+    // choisir son mot de passe : uniquement avec le lien personnel envoyé par un administrateur
     'oubli' => function () {
-        $email = courriel(champ('email', 200));
         limiter('oubli-ip', ip(), 10, 3600);
-        limiter('oubli', $email, 4, 3600);
-        $c = sql('SELECT * FROM comptes WHERE email = ?', [$email])->fetch();
-        // réponse identique que le compte existe ou non
-        if (!$c) { usleep(random_int(700_000, 1_600_000)); return ['defi' => alea(16)]; }
-        return ['defi' => creerDefi('oubli', $c, $c['email'])];
+        $c = compteDuLien();
+        limiter('oubli', $c['id'], 4, 3600);
+        return ['defi' => creerDefi('oubli', $c, $c['email']), 'vers' => masquer($c['email']), 'email' => $c['email']];
     },
     'nouveau-mdp' => function () {
         $m = champ('mdp', 400);
+        limiter('lien', ip(), 40, 900);
         $d0 = sql('SELECT c.* FROM defis d JOIN comptes c ON c.id = d.compte WHERE d.id = ?', [champ('defi', 64)])->fetch();
         controlerMdp($m, $d0['email'] ?? 'x@x', $d0['nom'] ?? 'x');
+        $invite = compteDuLien();
         $d = verifierDefi(['oubli']);
+        if ($d['compte'] !== $invite['id']) throw new Refus('Code incorrect ou expiré.', 403);
         sql('UPDATE comptes SET mdp = ? WHERE id = ?', [hacher($m), $d['compte']]);
+        sql('DELETE FROM liens WHERE compte = ?', [$d['compte']]);   // le lien ne sert qu'une fois
         toutDeconnecter($d['compte']);
         $c = sql('SELECT * FROM comptes WHERE id = ?', [$d['compte']])->fetch();
         journal($c, 'mot de passe choisi');
@@ -642,7 +678,7 @@ $actions = [
         global $entree;
         return ouvrirSession($c, ($entree['retenir'] ?? false) === true);
     },
-    'moi' => function () { $c = compteConnecte(); return ['compte' => $c ? fiche($c) : null]; },
+    'moi' => function () { secours(); $c = compteConnecte(); return ['compte' => $c ? fiche($c) : null]; },
     'deconnexion' => function () {
         $j = $_COOKIE[cookieNom('s')] ?? '';
         if (is_string($j)) sql('DELETE FROM sessions WHERE h = ?', [hash('sha256', $j)]);
@@ -694,10 +730,11 @@ $actions = [
         $auteur = champ('auteur', 90) ?: null;
         if (!in_array($role, ROLES, true) || ($auteur !== null && !preg_match('~^[a-z0-9-]{1,80}$~D', $auteur))) throw new Refus('Requête invalide.');
         if (sql('SELECT 1 FROM comptes WHERE email = ?', [$e])->fetch()) throw new Refus('Un accès existe déjà pour cette adresse.', 409);
+        $id = alea(12);
         envoyerMail($e, 'Bienvenue dans la rédaction d’Agora', ['titre' => 'Bienvenue dans la rédaction !',
-            'texte' => ["Bonjour $nom,", "{$c['nom']} t’a créé un accès à l’espace rédaction d’Agora. Pour l’activer, clique sur le bouton et saisis cette adresse e-mail : tu recevras un code pour choisir ton mot de passe."],
-            'bouton' => ['Choisir mon mot de passe', 'https://agora-media.fr/redaction/#/mot-de-passe-oublie']]);
-        sql('INSERT INTO comptes (id, email, nom, role, auteur, cree) VALUES (?, ?, ?, ?, ?, ?)', [alea(12), $e, $nom, $role, $auteur, time()]);
+            'texte' => ["Bonjour $nom,", "{$c['nom']} t’a créé un accès à l’espace rédaction d’Agora. Pour l’activer, clique sur le bouton : tu recevras un code pour choisir ton mot de passe."],
+            'bouton' => ['Choisir mon mot de passe', lienMdp($id)], 'apres' => ['Ce lien est personnel, valable 7 jours et ne fonctionne qu’une fois.']]);
+        sql('INSERT INTO comptes (id, email, nom, role, auteur, cree) VALUES (?, ?, ?, ?, ?, ?)', [$id, $e, $nom, $role, $auteur, time()]);
         journal($c, 'accès créé', "$nom ($role)");
         return ['ok' => true];
     },
@@ -711,12 +748,21 @@ $actions = [
         journal($c, 'rôle changé', $x['nom'] . ' : ' . $role);
         return ['ok' => true];
     },
+    'equipe-lien' => function () {
+        $c = exiger('admin');
+        limiter('invitation', $c['id'], 20, 3600);
+        $x = sql('SELECT * FROM comptes WHERE id = ?', [champ('id', 40)])->fetch() ?: throw new Refus('Compte introuvable.', 404);
+        envoyerLien($x, $c['nom']);
+        journal($c, 'lien de mot de passe envoyé', $x['nom']);
+        return ['ok' => true];
+    },
     'equipe-supprimer' => function () {
         $c = exiger('admin');
         $id = champ('id', 40);
         if ($id === $c['id']) throw new Refus('Tu ne peux pas supprimer ton propre accès.');
         $x = sql('SELECT * FROM comptes WHERE id = ?', [$id])->fetch() ?: throw new Refus('Compte introuvable.', 404);
         toutDeconnecter($id);
+        liens(); sql('DELETE FROM liens WHERE compte = ?', [$id]);
         sql('DELETE FROM comptes WHERE id = ?', [$id]);
         journal($c, 'accès supprimé', $x['nom']);
         return ['ok' => true];

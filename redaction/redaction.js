@@ -362,37 +362,164 @@
 
   /* ================================================================ éditeur de texte */
 
-  /* Ajoute, modifie ou retire un lien sur le texte sélectionné. */
-  function dialogueLien(zone, surModif) {
-    var sel = window.getSelection();
-    var plage = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
-    if (!plage || !zone.contains(plage.commonAncestorContainer)) { toast('Place d’abord le curseur dans le texte.', true); return; }
-    var n = plage.commonAncestorContainer, lienExistant = null;
-    while (n && n !== zone) { if (n.nodeType === 1 && n.tagName === 'A') { lienExistant = n; break; } n = n.parentNode; }
-    var vide = plage.collapsed && !lienExistant;
-    var champs = [{ cle: 'url', libelle: 'Adresse du lien', valeur: lienExistant ? lienExistant.getAttribute('href') : 'https://', type: 'url', placeholder: 'https://…' }];
-    if (vide) champs.push({ cle: 'texte', libelle: 'Texte affiché', placeholder: 'ex. : selon Le Monde' });
-    dialogue({
-      titre: lienExistant ? 'Modifier le lien' : 'Ajouter un lien',
-      texte: vide ? null : (lienExistant ? null : 'Sur le texte : « ' + plage.toString().slice(0, 80) + ' »'),
-      champs: champs, ok: lienExistant ? 'Enregistrer' : 'Ajouter le lien', autre: lienExistant ? 'Retirer le lien' : null,
-      valider: function (v) {
-        if (!/^https?:\/\/[^\s.]+\.[^\s]+$/i.test(v.url)) return 'L’adresse doit commencer par https:// (ex. : https://www.vie-publique.fr/…).';
-        if (vide && !v.texte) return 'Indique le texte sur lequel cliquer.';
-        return null;
-      }
-    }).then(function (r) {
-      zone.focus();
-      sel.removeAllRanges();
-      if (lienExistant) { var pl = document.createRange(); pl.selectNodeContents(lienExistant); sel.addRange(pl); }
-      else sel.addRange(plage);
-      if (r.ok === 'autre') document.execCommand('unlink');
-      else if (r.ok === true) {
-        if (vide) document.execCommand('insertHTML', false, '<a href="' + esc(r.valeurs.url) + '">' + escTexte(r.valeurs.texte) + '</a>');
-        else document.execCommand('createLink', false, r.valeurs.url);
-      }
-      surModif();
+  /* Le texte d'un bloc est vu comme une suite de morceaux { t, g, i, l } : texte, gras, italique, lien.
+     Toute mise en forme passe par là : le résultat est le même dans tous les navigateurs. */
+  var FEUILLES = 'p,h2,h3,li';
+  function lireMorceaux(el) {
+    var out = [];
+    (function lire(n, g, i, l) {
+      n.childNodes.forEach(function (c) {
+        if (c.nodeType === 3) { if (c.nodeValue) out.push({ t: c.nodeValue.replace(/[\t\r\n]/g, ' '), g: g, i: i, l: l }); return; }
+        if (c.nodeType !== 1) return;
+        var t = c.tagName;
+        if (t === 'BR') { out.push({ br: true, t: '\n', g: g, i: i, l: l }); return; }
+        lire(c, g || t === 'B' || t === 'STRONG', i || t === 'I' || t === 'EM', t === 'A' ? c.getAttribute('href') || l : l);
+      });
+    })(el, false, false, null);
+    return out;
+  }
+  function ecrireMorceaux(el, morceaux) {
+    var liste = [];
+    morceaux.forEach(function (m) {
+      var d = liste[liste.length - 1];
+      if (d && !m.br && !d.br && d.g === m.g && d.i === m.i && d.l === m.l) d.t += m.t;
+      else if (m.t) liste.push({ t: m.t, g: !!m.g, i: !!m.i, l: m.l || null, br: !!m.br });
     });
+    vider(el);
+    var pile = [];   // balises ouvertes, de l'extérieur vers l'intérieur : lien, gras, italique
+    liste.forEach(function (m) {
+      var voulu = [];
+      if (m.l) voulu.push('a ' + m.l);
+      if (m.g) voulu.push('strong');
+      if (m.i) voulu.push('em');
+      var k = 0;
+      while (k < pile.length && k < voulu.length && pile[k].cle === voulu[k]) k++;
+      pile.length = k;
+      for (; k < voulu.length; k++) {
+        var e = document.createElement(voulu[k].split(' ')[0]);
+        if (m.l && voulu[k] === 'a ' + m.l) e.setAttribute('href', m.l);
+        (k ? pile[k - 1].el : el).appendChild(e);
+        pile.push({ cle: voulu[k], el: e });
+      }
+      (pile.length ? pile[pile.length - 1].el : el).appendChild(m.br ? document.createElement('br') : document.createTextNode(m.t));
+    });
+    if (!el.firstChild || (el.lastChild.nodeName === 'BR' && !liste.some(function (m) { return !m.br; }) && el.childNodes.length > 1)) { vider(el); el.appendChild(document.createElement('br')); }
+  }
+  function longueur(morceaux) { return morceaux.reduce(function (n, m) { return n + m.t.length; }, 0); }
+  function texteDe(morceaux) { return morceaux.map(function (m) { return m.t; }).join(''); }
+  function couper(morceaux, de, a) {
+    var out = [], p = 0;
+    morceaux.forEach(function (m) {
+      var x = Math.max(de - p, 0), y = Math.min(a - p, m.t.length);
+      if (y > x) out.push({ t: m.t.slice(x, y), g: m.g, i: m.i, l: m.l, br: m.br });
+      p += m.t.length;
+    });
+    return out;
+  }
+  /* Les titres sont déjà en gras (et les sous-parties en italique) sur le site : inutile de l'ajouter. */
+  function pourBloc(morceaux, tag) {
+    return morceaux.map(function (m) {
+      return { t: m.t, br: m.br, l: m.l, g: /^h[23]$/i.test(tag) ? false : m.g, i: /^h3$/i.test(tag) ? false : m.i };
+    });
+  }
+
+  /* ---------------------------------------------------------------- collage */
+
+  /* Texte venu d'ailleurs (Word, Google Docs, Pages, site web, e-mail…) : on ne garde que la structure
+     (titres, paragraphes, listes) et le gras, l'italique et les liens. Polices, tailles, couleurs,
+     alignements et interlignes d'origine sont abandonnés. */
+  var BLOC_COLLE = /^(P|DIV|H[1-6]|LI|UL|OL|DL|DT|DD|BLOCKQUOTE|PRE|TABLE|TBODY|THEAD|TFOOT|TR|TD|TH|CAPTION|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|FIGURE|FIGCAPTION|ADDRESS|HR|FORM|FIELDSET|CENTER|DETAILS|SUMMARY)$/;
+  var IGNORE_COLLE = /^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|TEMPLATE|NOSCRIPT|SVG|MATH|TITLE|META|LINK|IMG|PICTURE|VIDEO|AUDIO|CANVAS|BUTTON|INPUT|SELECT|TEXTAREA|HEAD)$/i;
+  function lienColle(href) {
+    href = (href || '').trim();
+    var g = href.match(/^https?:\/\/(?:www\.)?google\.[a-z.]+\/url\?(?:[^#]*&)?(?:q|url)=([^&]+)/i);   // liens enrobés par Google
+    if (g) { try { href = decodeURIComponent(g[1]); } catch (e) {} }
+    return /^https?:\/\/[^\s]+$/i.test(href) ? href : (/^[\p{L}\p{N}-]+$/u.test(href) ? href : null);
+  }
+  function texteColle(s) {
+    return s.replace(/[​-‍⁠﻿­]/g, '').replace(/[ \t\r\n\f]+/g, ' ')
+      .replace(/(^|[^«\d])[  ](?![:;!?»%€\d])/g, '$1 ');   // espaces insécables gardés seulement là où le français les veut
+  }
+  function blocsColles(racine) {
+    var blocs = [], tampon = null;
+    function fermer() {
+      if (!tampon) return;
+      var b = tampon; tampon = null;
+      // deux retours à la ligne de suite : nouveau paragraphe
+      var parts = [[]];
+      b.morceaux.forEach(function (m, k) {
+        if (m.br && b.morceaux[k + 1] && b.morceaux[k + 1].br) { parts.push([]); return; }
+        var p = parts[parts.length - 1];
+        if (m.br && !p.length) return;
+        p.push(m);
+      });
+      parts.forEach(function (p) {
+        // espaces superflus : en début et fin de bloc, doublés, ou autour d'un retour à la ligne
+        var avant = ' ';
+        p.forEach(function (m) {
+          if (m.br) { avant = ' '; return; }
+          m.t = m.t.replace(/ +/g, ' ');
+          if (avant === ' ') m.t = m.t.replace(/^ /, '');
+          if (m.t) avant = m.t.slice(-1);
+        });
+        p = p.filter(function (m) { return m.t; });
+        while (p.length && (p[p.length - 1].br || !(p[p.length - 1].t = p[p.length - 1].t.replace(/ +$/, '')))) p.pop();
+        if (!texteDe(p).trim()) return;
+        blocs.push({ tag: b.tag, morceaux: pourBloc(p, b.tag) });
+      });
+    }
+    function ouvrir(tag) { fermer(); tampon = { tag: tag, morceaux: [] }; }
+    function parcourir(n, e) {
+      n.childNodes.forEach(function (c) {
+        if (c.nodeType === 3) {
+          var s = texteColle(c.nodeValue);
+          if (!s) return;
+          if (!tampon) { if (!s.trim()) return; tampon = { tag: e.tag, morceaux: [] }; }
+          tampon.morceaux.push({ t: s, g: e.g, i: e.i, l: e.l });
+          return;
+        }
+        if (c.nodeType !== 1 || IGNORE_COLLE.test(c.tagName)) return;
+        var t = c.tagName.toUpperCase();
+        var style = (c.getAttribute('style') || '').toLowerCase(), classe = c.getAttribute('class') || '';
+        if (/mso-list:\s*ignore|display:\s*none/.test(style)) return;                 // puce dessinée par Word, texte caché
+        if (t === 'BR') { if (tampon) tampon.morceaux.push({ t: '\n', br: true }); return; }
+        var f = { tag: e.tag, g: e.g, i: e.i, l: e.l };
+        var bloc = BLOC_COLLE.test(t);
+        if (bloc) {
+          if (/^H[12]$/.test(t) || /\bMso(Title|Heading[12])\b/i.test(classe)) f.tag = 'h2';
+          else if (/^H[3-6]$/.test(t) || /\bMso(Subtitle|Heading[3-6])\b/i.test(classe)) f.tag = 'h3';
+          else if (t === 'LI' || /mso-list:\s*l\d/.test(style) || /\bMsoListParagraph/i.test(classe)) f.tag = 'li';
+          else if (t === 'TABLE' || t === 'UL' || t === 'OL') f.tag = 'p';
+        }
+        // le gras d'un bloc entier enrobant tout le document (Google Docs) est annulé par son style
+        if (t === 'B' || t === 'STRONG') f.g = true;
+        if (t === 'I' || t === 'EM' || t === 'CITE') f.i = true;
+        var p = style.match(/(?:^|[;\s])font-weight:\s*([a-z0-9]+)/);
+        if (p) f.g = /^(bold|bolder|[6-9]\d\d)$/.test(p[1]);
+        var q = style.match(/(?:^|[;\s])font-style:\s*([a-z]+)/);
+        if (q) f.i = /^(italic|oblique)$/.test(q[1]);
+        if (t === 'A') f.l = lienColle(c.getAttribute('href'));
+        if (!bloc) { parcourir(c, f); return; }
+        ouvrir(f.tag);
+        parcourir(c, f);
+        fermer();
+      });
+    }
+    parcourir(racine, { tag: 'p', g: false, i: false, l: null });
+    fermer();
+    return blocs;
+  }
+  function blocsTexte(texte) {
+    var blocs = [], puce = /^\s*(?:[-–—*•·▪◦‣]|\d{1,2}[.)])\s+/;
+    texte.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/).forEach(function (para) {
+      var lignes = para.split('\n').filter(function (l) { return l.trim(); });
+      var liste = lignes.length > 1 && lignes.every(function (l) { return puce.test(l); });
+      (liste ? lignes.map(function (l) { return l.replace(puce, ''); }) : [lignes.join(' ')]).forEach(function (l) {
+        l = texteColle(l).trim();
+        if (l) blocs.push({ tag: liste ? 'li' : 'p', morceaux: [{ t: l, g: false, i: false, l: null }] });
+      });
+    });
+    return blocs;
   }
 
   /* Sources : une petite zone d'édition par source, autant que nécessaire. */
@@ -437,72 +564,466 @@
     };
   }
 
+  /* ⌘Z hors d'un champ : Safari rouvrirait un onglet ou une page. On annule plutôt dans le dernier texte modifié. */
+  var dernierEditeur = null;
+  document.addEventListener('keydown', function (e) {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'z' || e.defaultPrevented) return;
+    if (!dernierEditeur || !dernierEditeur.zone.isConnected || dernierEditeur.zone.closest('[hidden]')) return;
+    if (e.target.closest && e.target.closest('input,textarea,select,dialog,[contenteditable]')) return;
+    e.preventDefault();
+    dernierEditeur.annuler(e.shiftKey ? 1 : -1);
+  });
+
   function editeur(options) {
     var zone = h('div', { class: 'r-zone' + (options.sources ? ' r-zone--sources' : ''), contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': options.libelle, 'data-placeholder': options.placeholder || '' });
-    var boutons = [];
-    function outil(texte, titre, action, classe, etat) {
-      var b = h('button', { type: 'button', class: 'r-outil' + (classe ? ' ' + classe : ''), title: titre, 'aria-pressed': 'false', onmousedown: function (e) { e.preventDefault(); }, onclick: function () { zone.focus(); action(); majEtat(); options.surModif(); } }, texte);
-      b._etat = etat;
+    var boutons = [], derniere = null, compose = false;
+
+    /* ------------------------------------------------ structure et sélection */
+    function feuilles() { return Array.prototype.slice.call(zone.querySelectorAll(FEUILLES)); }
+    function feuilleDe(n) {
+      while (n && n !== zone) { if (n.nodeType === 1 && /^(P|H2|H3|LI)$/.test(n.tagName)) return n; n = n.parentNode; }
+      return null;
+    }
+    function marquerVide() {
+      zone.classList.toggle('est-vide', !zone.textContent.trim() && !zone.querySelector('figure,li,h2,h3') && zone.children.length < 2);
+    }
+    /* Le texte est toujours dans un bloc (paragraphe, titre ou puce), sans style ajouté par le navigateur. */
+    function ranger() {
+      var s = window.getSelection(), n = s.rangeCount ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null, touche = false;
+      var p = null;
+      Array.prototype.slice.call(zone.childNodes).forEach(function (c) {
+        if (c.nodeType === 1 && /^(P|H2|H3|UL|FIGURE)$/.test(c.tagName)) { p = null; return; }
+        if (c.nodeType === 3 && !c.nodeValue.trim() && !p) { if (zone.childNodes.length > 1) zone.removeChild(c); return; }
+        touche = true;
+        if (c.nodeType === 1 && /^(DIV|H1|H4|H5|H6|BLOCKQUOTE|PRE)$/.test(c.tagName)) {
+          var q = document.createElement('p');
+          while (c.firstChild) q.appendChild(c.firstChild);
+          if (n) { if (n[0] === c) n[0] = q; if (n[2] === c) n[2] = q; }
+          zone.replaceChild(q, c); p = null; return;
+        }
+        if (!p) { p = document.createElement('p'); zone.insertBefore(p, c); }
+        p.appendChild(c);
+      });
+      if (!feuilles().length && !zone.querySelector('figure')) {
+        vider(zone);
+        var v = document.createElement('p'); v.appendChild(document.createElement('br')); zone.appendChild(v);
+        if (n && zone.contains(document.activeElement)) n = [v, 0, v, 0];
+        touche = true;
+      }
+      if (touche && n && n[0] && zone.contains(n[0]) && zone.contains(n[2])) {
+        try { s.setBaseAndExtent(n[0], Math.min(n[1], taille(n[0])), n[2], Math.min(n[3], taille(n[2]))); } catch (e) {}
+      }
+      // blocs sans aucun contenu laissés par Safari : impossibles à cliquer, ils ne feraient qu'ajouter du vide
+      var ici = feuilleDe(s.focusNode);
+      feuilles().forEach(function (f, k, tous) {
+        if (f.firstChild) return;
+        if (f !== ici && tous.length > 1) f.remove(); else f.appendChild(document.createElement('br'));
+      });
+      zone.querySelectorAll('ul').forEach(function (u) { if (!u.querySelector('li')) u.remove(); });
+      var sales = feuilles().filter(function (f) { return f.hasAttribute('style') || f.querySelector('span,font,u,b,i,[style]'); });
+      if (sales.length) {
+        var pos = lirePosition();
+        sales.forEach(function (f) { f.removeAttribute('style'); ecrireMorceaux(f, lireMorceaux(f)); });
+        if (pos) poser(pos);
+      }
+      marquerVide();
+    }
+    function taille(n) { return n.nodeType === 3 ? n.nodeValue.length : n.childNodes.length; }
+    /* Position dans le texte : numéro du bloc, puis nombre de caractères depuis son début. */
+    function reperer(n, o, liste) {
+      var f = feuilleDe(n);
+      if (f) {
+        var r = document.createRange();
+        r.setStart(f, 0); r.setEnd(n, o);
+        return { b: liste.indexOf(f), c: longueur(lireMorceaux(r.cloneContents())) };
+      }
+      var suivante = -1;
+      for (var k = 0; k < liste.length && suivante < 0; k++) {
+        var d = document.createRange(); d.setStart(n, o); d.collapse(true);
+        if (d.comparePoint(liste[k], 0) >= 0) suivante = k;
+      }
+      return suivante >= 0 ? { b: suivante, c: 0 } : { b: liste.length - 1, c: longueur(lireMorceaux(liste[liste.length - 1])) };
+    }
+    function dansZone() {
+      var s = window.getSelection();
+      return s.rangeCount && zone.contains(s.getRangeAt(0).commonAncestorContainer) ? s.getRangeAt(0) : null;
+    }
+    function lirePosition() {
+      var r = dansZone(), liste = feuilles();
+      if (!r || !liste.length) return null;
+      var de = reperer(r.startContainer, r.startOffset, liste), a = r.collapsed ? de : reperer(r.endContainer, r.endOffset, liste);
+      // un triple clic déborde sur le début du bloc suivant : on l'ignore
+      if (a.b > de.b && a.c === 0) a = { b: a.b - 1, c: longueur(lireMorceaux(liste[a.b - 1])) };
+      return { de: de, a: a };
+    }
+    function point(f, c, fin) {
+      var res = null, reste = c;
+      (function chercher(n) {
+        for (var k = 0; k < n.childNodes.length && !res; k++) {
+          var e = n.childNodes[k];
+          if (e.nodeType === 3) {
+            var l = e.nodeValue.length;
+            if (reste < l || (reste === l && fin)) { res = [e, reste]; return; }
+            reste -= l;
+          } else if (e.nodeName === 'BR') {
+            if (reste === 0) { res = [n, k]; return; }
+            reste--;
+          } else chercher(e);
+        }
+      })(f);
+      if (res) return res;
+      var d = f;
+      while (d.lastChild && d.lastChild.nodeName !== 'BR') d = d.lastChild;
+      return [d, taille(d)];
+    }
+    function poser(pos) {
+      var liste = feuilles(), x = liste[Math.min(pos.de.b, liste.length - 1)], y = liste[Math.min(pos.a.b, liste.length - 1)];
+      if (!x || !y) return;
+      var seul = pos.de.b === pos.a.b && pos.de.c === pos.a.c;
+      var p = point(x, pos.de.c, seul), q = seul ? p : point(y, pos.a.c, true);
+      window.getSelection().setBaseAndExtent(p[0], p[1], q[0], q[1]);
+    }
+    /* Morceaux de blocs couverts par la sélection. */
+    function segments(pos) {
+      var liste = feuilles();
+      return liste.slice(pos.de.b, pos.a.b + 1).map(function (f, k) {
+        var m = lireMorceaux(f);
+        return { el: f, m: m, de: k === 0 ? pos.de.c : 0, a: pos.de.b + k === pos.a.b ? pos.a.c : longueur(m) };
+      });
+    }
+    function vide(pos) { return pos.de.b === pos.a.b && pos.de.c === pos.a.c; }
+
+    /* ------------------------------------------------ annuler / rétablir */
+    var passe = [], rang = -1, frappe = 0;
+    function noter(estFrappe) {
+      var html = zone.innerHTML, d = passe[rang];
+      if (d && d.html === html) { d.pos = lirePosition() || d.pos; return; }
+      var etat = { html: html, noeuds: Array.prototype.map.call(zone.childNodes, function (n) { return n.cloneNode(true); }), pos: lirePosition(), n: zone.textContent.length };
+      passe.length = rang + 1;
+      var t = Date.now();
+      // ce qui est tapé d'un trait forme une étape, mais de quelques mots au plus : annuler n'efface jamais tout un paragraphe
+      var ecart = rang > 0 ? Math.abs(etat.n - passe[rang - 1].n) : 0;
+      var groupe = estFrappe && frappe && t - frappe < 800 && rang > 0 && ecart <= 40 && !(ecart > 12 && /[\s\u00a0]$/.test(avantCurseur()));
+      if (groupe) passe[rang] = etat;
+      else { passe.push(etat); if (passe.length > 150) passe.shift(); }
+      rang = passe.length - 1;
+      frappe = estFrappe ? t : 0;
+    }
+    function avantCurseur() {
+      var s = window.getSelection(), n = s.focusNode;
+      return n && n.nodeType === 3 ? n.nodeValue.slice(0, s.focusOffset) : '';
+    }
+    function voyager(sens) {
+      if (!passe[rang + sens]) return;
+      rang += sens; frappe = 0;
+      var e = passe[rang], autre = passe[rang - sens];
+      vider(zone);
+      e.noeuds.forEach(function (n) { zone.appendChild(n.cloneNode(true)); });
+      marquerVide();
+      var pos = e.pos || (autre && autre.pos);
+      if (pos) poser(pos);
+      options.surModif();
+    }
+
+    /* ------------------------------------------------ mise en forme */
+    function permis(el, quoi) { return quoi === 'l' || !(el.tagName === 'H3' || (quoi === 'g' && el.tagName === 'H2')); }
+    function porte(segs, test) {   // vrai si tout le texte sélectionné porte la mise en forme
+      var trouve = false;
+      return segs.every(function (s) {
+        return couper(s.m, s.de, s.a).every(function (m) { if (!m.t.trim()) return true; trouve = true; return test(m); });
+      }) && trouve;
+    }
+    function appliquer(segs, pos, modifier) {
+      segs.forEach(function (s) {
+        if (s.a <= s.de) return;
+        var milieu = couper(s.m, s.de, s.a);
+        milieu.forEach(modifier);
+        ecrireMorceaux(s.el, couper(s.m, 0, s.de).concat(milieu, couper(s.m, s.a, longueur(s.m))));
+      });
+      poser(pos);
+    }
+    function basculer(quoi) {
+      var pos = lirePosition();
+      if (!pos) return;
+      var segs = segments(pos).filter(function (s) { return permis(s.el, quoi); });
+      if (!segs.length) return;
+      if (vide(pos)) {   // curseur seul : s'applique à ce qui va être tapé
+        document.execCommand('styleWithCSS', false, false);
+        document.execCommand(quoi === 'g' ? 'bold' : 'italic');
+        return;
+      }
+      var oui = !porte(segs, function (m) { return m[quoi]; });
+      appliquer(segs, pos, function (m) { m[quoi] = oui; });
+      noter();
+    }
+    function changerTag(el, tag) {
+      var n = document.createElement(tag);
+      ecrireMorceaux(n, pourBloc(lireMorceaux(el), tag));
+      if (el.tagName !== 'LI') { el.parentNode.replaceChild(n, el); return n; }
+      var ul = el.parentNode, suite = document.createElement('ul');
+      while (el.nextSibling) suite.appendChild(el.nextSibling);
+      ul.parentNode.insertBefore(n, ul.nextSibling);
+      if (suite.querySelector('li')) n.parentNode.insertBefore(suite, n.nextSibling);
+      el.remove();
+      if (!ul.querySelector('li')) ul.remove();
+      return n;
+    }
+    function enListe(el) {
+      if (el.tagName === 'LI') return;
+      var li = document.createElement('li'), ul = document.createElement('ul');
+      ecrireMorceaux(li, lireMorceaux(el));
+      ul.appendChild(li);
+      el.parentNode.replaceChild(ul, el);
+    }
+    function souderListes() {
+      Array.prototype.slice.call(zone.children).forEach(function (u) {
+        var avant = u.previousElementSibling;
+        if (u.tagName !== 'UL' || !avant || avant.tagName !== 'UL') return;
+        while (u.firstChild) avant.appendChild(u.firstChild);
+        u.remove();
+      });
+    }
+    function bloc(tag) {
+      var pos = lirePosition();
+      if (!pos) return;
+      var segs = segments(pos), deja = segs.every(function (s) { return s.el.tagName.toLowerCase() === tag; });
+      if (deja && tag === 'p') return;
+      var cible = deja ? 'p' : tag;   // recliquer sur un bouton allumé revient au texte courant
+      segs.forEach(function (s) { if (cible === 'li') enListe(s.el); else if (s.el.tagName.toLowerCase() !== cible) changerTag(s.el, cible); });
+      souderListes();
+      poser(pos);
+      marquerVide();
+      noter();
+    }
+
+    /* ------------------------------------------------ liens */
+    function lienSous(pos) {
+      if (!pos) return null;
+      var segs = segments(pos);
+      if (!vide(pos)) return porte(segs, function (m) { return m.l; }) ? couper(segs[0].m, segs[0].de, segs[0].a).filter(function (m) { return m.l; })[0].l : null;
+      var p = 0, l = null;
+      segs[0].m.forEach(function (m) { if (m.l && pos.de.c >= p && pos.de.c <= p + m.t.length) l = l || m.l; p += m.t.length; });
+      return l;
+    }
+    /* Curseur posé dans un lien : on travaille sur le lien entier. */
+    function etendreAuLien(pos, lien) {
+      if (!vide(pos)) return pos;
+      var m = segments(pos)[0].m, p = 0, blocs = [];
+      m.forEach(function (x) { if (x.l === lien) { var d = blocs[blocs.length - 1]; if (d && d[1] === p) d[1] += x.t.length; else blocs.push([p, p + x.t.length]); } p += x.t.length; });
+      var z = blocs.filter(function (b) { return pos.de.c >= b[0] && pos.de.c <= b[1]; })[0];
+      return z ? { de: { b: pos.de.b, c: z[0] }, a: { b: pos.de.b, c: z[1] } } : pos;
+    }
+    function lier() {
+      var pos = lirePosition();
+      if (!pos) { toast('Place d’abord le curseur dans le texte.', true); return; }
+      var lien = lienSous(pos);
+      if (lien) pos = etendreAuLien(pos, lien);
+      var nouveau = vide(pos);
+      var choisi = segments(pos).map(function (s) { return texteDe(couper(s.m, s.de, s.a)); }).join(' ');
+      var champs = [{ cle: 'url', libelle: 'Adresse du lien', valeur: lien || 'https://', type: 'url', placeholder: 'https://…' }];
+      if (nouveau) champs.push({ cle: 'texte', libelle: 'Texte affiché', placeholder: 'ex. : selon Le Monde' });
+      dialogue({
+        titre: lien ? 'Modifier le lien' : 'Ajouter un lien',
+        texte: nouveau ? null : 'Sur le texte : « ' + choisi.slice(0, 80) + (choisi.length > 80 ? '…' : '') + ' »',
+        champs: champs, ok: lien ? 'Enregistrer' : 'Ajouter le lien', autre: lien ? 'Retirer le lien' : null,
+        valider: function (v) {
+          if (v.url !== lien && !/^https?:\/\/[^\s.]+\.[^\s]+$/i.test(v.url)) return 'L’adresse doit commencer par https:// (ex. : https://www.vie-publique.fr/…).';
+          if (nouveau && !v.texte) return 'Indique le texte sur lequel cliquer.';
+          return null;
+        }
+      }).then(function (r) {
+        zone.focus();
+        poser(pos);
+        if (r.ok !== 'autre' && r.ok !== true) return;
+        if (nouveau) inserer([{ tag: 'p', morceaux: [{ t: r.valeurs.texte, g: false, i: false, l: r.valeurs.url }] }]);
+        else { appliquer(segments(pos), pos, function (m) { m.l = r.ok === 'autre' ? null : r.valeurs.url; }); noter(); }
+        majEtat();
+        options.surModif();
+      });
+    }
+
+    /* ------------------------------------------------ insertion et copie */
+    function inserer(blocs) {
+      if (!blocs.length) return;
+      var r = dansZone();
+      if (r && !r.collapsed) { document.execCommand('delete'); }
+      ranger();
+      var pos = lirePosition(), liste = feuilles();
+      if (!pos) { var d = liste.length - 1; pos = { de: { b: d, c: longueur(lireMorceaux(liste[d])) } }; }
+      var el = liste[pos.de.b], tag = el.tagName.toLowerCase(), m = lireMorceaux(el), total = longueur(m);
+      var avant = couper(m, 0, pos.de.c), apres = couper(m, pos.de.c, total);
+      if (!texteDe(avant).trim()) avant = [];
+      if (!texteDe(apres).trim()) apres = [];
+      if (options.sources) blocs.forEach(function (b) { b.tag = 'p'; });
+      else if (tag === 'li') blocs.forEach(function (b) { b.tag = 'li'; });
+      // une seule ligne : elle s'insère dans le texte, sans changer de bloc
+      if (blocs.length === 1 && (blocs[0].tag === 'p' || blocs[0].tag === tag)) {
+        ecrireMorceaux(el, avant.concat(pourBloc(blocs[0].morceaux, tag), apres));
+        var c = longueur(avant) + longueur(blocs[0].morceaux);
+        poser({ de: { b: pos.de.b, c: c }, a: { b: pos.de.b, c: c } });
+      } else {
+        var premier = blocs[0], dernier = blocs[blocs.length - 1], fin;
+        if (avant.length && premier.tag === 'p' && tag !== 'li') { premier.morceaux = avant.concat(premier.morceaux); premier.tag = tag; avant = []; }
+        fin = longueur(dernier.morceaux);
+        if (apres.length && dernier.tag === 'p' && tag === 'p') { dernier.morceaux = dernier.morceaux.concat(apres); apres = []; }
+        var suite = [];
+        if (avant.length) suite.push({ tag: tag, morceaux: avant });
+        var cible = pos.de.b + suite.length + blocs.length - 1;
+        suite = suite.concat(blocs);
+        if (apres.length) suite.push({ tag: tag, morceaux: apres });
+        var repere = el;
+        suite.forEach(function (b) {
+          var n = document.createElement(b.tag);
+          ecrireMorceaux(n, pourBloc(b.morceaux, b.tag));
+          if (b.tag === 'li' && tag !== 'li') { var u = document.createElement('ul'); u.appendChild(n); n = u; }
+          repere.parentNode.insertBefore(n, repere.nextSibling);
+          repere = n;
+        });
+        el.remove();
+        souderListes();
+        poser({ de: { b: cible, c: fin }, a: { b: cible, c: fin } });
+      }
+      marquerVide();
+      noter();
+      var s = window.getSelection();
+      var vu = s.rangeCount && feuilleDe(s.focusNode);
+      if (vu && vu.getBoundingClientRect().bottom > window.innerHeight - 120) vu.scrollIntoView({ block: 'center' });
+    }
+    function copier(e, coupe) {
+      var pos = lirePosition();
+      if (!pos || vide(pos)) return;
+      var boite = document.createElement('div'), textes = [], ul = null;
+      segments(pos).forEach(function (s, k, tous) {
+        var tag = tous.length === 1 ? 'span' : s.el.tagName.toLowerCase(), n = document.createElement(tag), m = couper(s.m, s.de, s.a);
+        ecrireMorceaux(n, m);
+        textes.push(texteDe(m));
+        if (tag === 'li') { if (!ul) { ul = document.createElement('ul'); boite.appendChild(ul); } ul.appendChild(n); } else { ul = null; boite.appendChild(n); }
+      });
+      e.preventDefault();
+      e.clipboardData.setData('text/html', boite.innerHTML);
+      e.clipboardData.setData('text/plain', textes.join('\n\n'));
+      if (coupe) { document.execCommand('delete'); ranger(); noter(); options.surModif(); }
+    }
+
+    /* ------------------------------------------------ barre d'outils */
+    function outil(texte, titre, action, classe, etat, possible) {
+      var b = h('button', { type: 'button', class: 'r-outil' + (classe ? ' ' + classe : ''), title: titre, 'aria-pressed': 'false', onmousedown: function (e) { e.preventDefault(); }, onclick: function () {
+        if (b.getAttribute('aria-disabled') === 'true') return;
+        if (!dansZone()) { zone.focus(); if (derniere) poser(derniere); }
+        action(); majEtat(); options.surModif();
+      } }, texte);
+      if (!etat) b.removeAttribute('aria-pressed');
+      b._etat = etat; b._possible = possible;
       boutons.push(b);
       return b;
     }
-    function bloc(tag) { document.execCommand('formatBlock', false, '<' + tag + '>'); }
     function majEtat() {
-      boutons.forEach(function (b) { if (b._etat) b.setAttribute('aria-pressed', b._etat() ? 'true' : 'false'); });
+      var pos = lirePosition();
+      if (pos) { derniere = pos; dernierEditeur = moi; }
+      var segs = pos ? segments(pos) : [];
+      boutons.forEach(function (b) {
+        if (b._etat) b.setAttribute('aria-pressed', pos && b._etat(segs, pos) ? 'true' : 'false');
+        if (b._possible) b.setAttribute('aria-disabled', b._possible(segs, pos) ? 'false' : 'true');
+      });
     }
-    function blocCourant() {
-      var s = window.getSelection();
-      if (!s.rangeCount) return '';
-      var n = s.anchorNode;
-      while (n && n !== zone) { if (n.nodeType === 1 && /^(P|H2|H3|LI)$/.test(n.tagName)) return n.tagName; n = n.parentNode; }
-      return '';
+    function estBloc(tag) { return function (segs) { return segs.every(function (s) { return s.el.tagName === tag; }); }; }
+    function estStyle(quoi, commande) {
+      return function (segs, pos) {
+        var s = segs.filter(function (x) { return permis(x.el, quoi); });
+        if (!s.length) return false;
+        return vide(pos) ? document.queryCommandState(commande) : porte(s, function (m) { return m[quoi]; });
+      };
     }
+    function stylePossible(quoi) { return function (segs) { return !segs.length || segs.some(function (s) { return permis(s.el, quoi); }); }; }
     var barre = h('div', { class: 'r-barre', role: 'toolbar', 'aria-label': 'Mise en forme' });
     if (!options.sources) {
       ajouter(barre, [
-        outil('Titre', 'Titre de section', function () { bloc('h2'); }, null, function () { return blocCourant() === 'H2'; }),
-        outil('Partie', 'Sous-partie', function () { bloc('h3'); }, null, function () { return blocCourant() === 'H3'; }),
-        outil('Corps', 'Texte courant', function () { bloc('p'); }, null, function () { return blocCourant() === 'P'; }),
+        outil('Titre', 'Titre de section', function () { bloc('h2'); }, null, estBloc('H2')),
+        outil('Partie', 'Sous-partie', function () { bloc('h3'); }, null, estBloc('H3')),
+        outil('Corps', 'Texte courant', function () { bloc('p'); }, null, estBloc('P')),
         h('span', { class: 'r-sep' })
       ]);
     }
     ajouter(barre, [
-      outil('G', 'Gras (⌘B)', function () { document.execCommand('bold'); }, 'r-outil--g', function () { return document.queryCommandState('bold'); }),
-      outil('I', 'Italique (⌘I)', function () { document.execCommand('italic'); }, 'r-outil--i', function () { return document.queryCommandState('italic'); })
+      outil('G', 'Gras (⌘B)', function () { basculer('g'); }, 'r-outil--g', estStyle('g', 'bold'), stylePossible('g')),
+      outil('I', 'Italique (⌘I)', function () { basculer('i'); }, 'r-outil--i', estStyle('i', 'italic'), stylePossible('i'))
     ]);
     if (!options.sources) {
-      ajouter(barre, outil('• Liste', 'Liste à puces', function () { document.execCommand('insertUnorderedList'); }, null, function () { return blocCourant() === 'LI'; }));
+      ajouter(barre, outil('• Liste', 'Liste à puces', function () { bloc('li'); }, null, estBloc('LI')));
     }
     ajouter(barre, [
       h('span', { class: 'r-sep' }),
-      outil('Lien', 'Ajouter ou modifier un lien', function () { dialogueLien(zone, options.surModif); })
+      outil('Lien', 'Ajouter ou modifier un lien', lier, null, function (segs, pos) { return !!lienSous(pos); })
     ]);
     if (!options.sources) ajouter(barre, [
       h('span', { class: 'r-sep' }),
-      outil('↶', 'Annuler (⌘Z)', function () { document.execCommand('undo'); }),
-      outil('↷', 'Rétablir (⇧⌘Z)', function () { document.execCommand('redo'); })
+      outil('↶', 'Annuler (⌘Z)', function () { voyager(-1); }, null, null, function () { return rang > 0; }),
+      outil('↷', 'Rétablir (⇧⌘Z)', function () { voyager(1); }, null, null, function () { return rang < passe.length - 1; })
     ]);
 
+    /* ------------------------------------------------ évènements */
     zone.addEventListener('paste', function (e) {
       e.preventDefault();
-      var html = e.clipboardData.getData('text/html');
-      var texte = e.clipboardData.getData('text/plain');
-      var d = html ? new DOMParser().parseFromString(html, 'text/html').body : (function () {
-        var b = document.createElement('div');
-        texte.split(/\n{2,}/).forEach(function (para) { var p = document.createElement('p'); p.textContent = para.replace(/\n/g, ' '); b.appendChild(p); });
-        return b;
-      })();
-      var blocs = nettoyerVersBlocs(d, options.sources ? { ul: false } : { h2: true, h3: true, ul: true });
-      var propre = blocsVersHtml(blocs, '');
-      if (blocs.length <= 1 && blocs[0] && blocs[0].tag === 'p') document.execCommand('insertHTML', false, blocs[0].html);
-      else document.execCommand('insertHTML', false, propre.replace(/\n\n/g, ''));
+      var html = e.clipboardData.getData('text/html'), blocs = [];
+      if (html) blocs = blocsColles(new DOMParser().parseFromString(html, 'text/html').body);
+      if (!blocs.length) blocs = blocsTexte(e.clipboardData.getData('text/plain'));
+      inserer(blocs);
+      majEtat();
       options.surModif();
     });
+    zone.addEventListener('copy', function (e) { copier(e, false); });
+    zone.addEventListener('cut', function (e) { copier(e, true); });
     zone.addEventListener('drop', function (e) { e.preventDefault(); });
-    zone.addEventListener('input', options.surModif);
-    zone.addEventListener('keyup', majEtat);
-    zone.addEventListener('mouseup', majEtat);
+    function raccourci(action) { action(); majEtat(); options.surModif(); }
+    zone.addEventListener('keydown', function (e) {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      var k = e.key.toLowerCase();
+      if (k === 'b') raccourci(function () { basculer('g'); });
+      else if (k === 'i') raccourci(function () { basculer('i'); });
+      else if (k === 'z') raccourci(function () { voyager(e.shiftKey ? 1 : -1); });
+      else if (k === 'y') raccourci(function () { voyager(1); });
+      else if (k !== 'u') return;   // pas de souligné dans les articles
+      e.preventDefault();
+    });
+    zone.addEventListener('beforeinput', function (e) {   // menus « Édition » et « Format » du navigateur, clavier du téléphone
+      var a = { historyUndo: function () { voyager(-1); }, historyRedo: function () { voyager(1); }, formatUnderline: function () {} }[e.inputType];
+      if (!a) return;
+      e.preventDefault();
+      raccourci(a);
+    });
+    zone.addEventListener('compositionstart', function () { compose = true; });
+    zone.addEventListener('compositionend', function () { compose = false; ranger(); noter(true); majEtat(); options.surModif(); });
+    zone.addEventListener('input', function (e) {
+      if (!compose && !e.isComposing) {
+        ranger();
+        // après un titre, la touche Entrée revient au texte courant
+        var pos = lirePosition(), f = pos && feuilles()[pos.de.b];
+        if (e.inputType === 'insertParagraph' && f && /^H[23]$/.test(f.tagName) && !f.textContent.trim()) { changerTag(f, 'p'); poser(pos); }
+        // tout a été effacé : on repart sur du texte courant
+        var restes = feuilles();
+        if (/^delete/.test(e.inputType || '') && restes.length === 1 && restes[0].tagName !== 'P' && !zone.textContent.trim() && !zone.querySelector('figure')) { changerTag(restes[0], 'p'); poser({ de: { b: 0, c: 0 }, a: { b: 0, c: 0 } }); }
+        noter(/^insertText|^deleteContent/.test(e.inputType || ''));
+        majEtat();
+      }
+      options.surModif();
+    });
+    var moi = { annuler: function (sens) { raccourci(function () { voyager(sens); }); }, zone: zone };
     zone.addEventListener('focus', function () { document.execCommand('defaultParagraphSeparator', false, 'p'); });
+    /* souris, clavier, doigt : les boutons suivent toujours la sélection */
+    var pose = false;
+    document.addEventListener('selectionchange', function suivre() {
+      if (zone.isConnected) pose = true;
+      else if (pose) { document.removeEventListener('selectionchange', suivre); return; }
+      if (zone.isConnected && !compose) majEtat();
+    });
+
+    /* la barre se détache quand on descend dans le texte */
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(function (l) {
+        var x = l[l.length - 1];
+        barre.classList.toggle('est-detachee', x.intersectionRatio < 1 && x.boundingClientRect.top < 40);
+      }, { rootMargin: '-11px 0px 0px 0px', threshold: [0, 0.5, 1] }).observe(barre);
+    }
 
     return {
       element: h('div', { class: 'r-editeur' }, barre, zone),
@@ -511,7 +1032,12 @@
         var html = blocsVersHtml(nettoyerVersBlocs(zone, options.sources ? { ul: false } : null), options.sources ? '        ' : '      ');
         return options.sources ? html.split('\n\n').join('\n') : html;
       },
-      charger: function (html) { htmlVersZone(html || '', zone); }
+      charger: function (html) {
+        htmlVersZone(html || '', zone);
+        ranger();
+        passe = []; rang = -1; derniere = null;
+        noter();
+      }
     };
   }
 
@@ -641,14 +1167,13 @@
   function vueConnexion(message) {
     var id = h('input', { type: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
     var mdp = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
-    var oubli = h('p', { class: 'r-aide u-mt16' }, h('a', { href: '#/mot-de-passe-oublie' }, 'Première connexion ou mot de passe oublié'));
     ecranConnexion('Espace rédaction', message || 'Connecte-toi avec ton adresse e-mail et ton mot de passe.', [
       formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Se connecter'), function () {
         return api('connexion', { email: normaliserEmail(id.value), mdp: mdp.value }).then(function (r) {
           if (r.compte) return entrer(r);
           vueCode(r.defi, r.vers);
         });
-      }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), caseAfficher(mdp)), oubli]);
+      }, champ('Adresse e-mail', id), champ('Mot de passe', mdp), caseAfficher(mdp))]);
     id.focus();
   }
 
@@ -664,26 +1189,24 @@
     code.focus();
   }
 
-  function vueOubli() {
-    var id = h('input', { type: 'email', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
+  /* Accessible seulement avec le lien personnel envoyé par un administrateur. */
+  function vueMotDePasse(jeton) {
     var retour = h('p', { class: 'r-aide u-mt16' }, h('a', { href: '#/' }, '← Revenir à la connexion'));
-    ecranConnexion('Choisir mon mot de passe', 'Indique l’adresse e-mail de ton accès : tu recevras un code pour choisir ton mot de passe.', [
+    ecranConnexion('Choisir mon mot de passe', 'Tu vas recevoir un code par e-mail pour confirmer que c’est bien toi.', [
       formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Recevoir un code'), function () {
-        var email = normaliserEmail(id.value);
-        return api('oubli', { email: email }).then(function (r) { etape2(r.defi, email); });
-      }, champ('Adresse e-mail', id)), retour]);
-    id.focus();
+        return api('oubli', { jeton: jeton }).then(function (r) { etape2(r.defi, r.email, r.vers); });
+      }), retour]);
 
-    function etape2(defi, email) {
+    function etape2(defi, email, vers) {
       var code = champCode();
       var courriel = h('input', { type: 'text', name: 'username', autocomplete: 'username', value: email, hidden: true });
       var m1 = h('input', { type: 'password', name: 'new-password', autocomplete: 'new-password', required: true });
       var m2 = h('input', { type: 'password', autocomplete: 'new-password', required: true });
       var retenir = h('input', { type: 'checkbox' });
-      ecranConnexion('Choisir mon mot de passe', 'Si un accès existe pour cette adresse, un code vient de t’être envoyé. Il est valable 10 minutes.', [
+      ecranConnexion('Choisir mon mot de passe', 'Un code vient d’être envoyé à ' + vers + '. Il est valable 10 minutes.', [
         formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Enregistrer et me connecter'), function () {
           if (m1.value !== m2.value) return Promise.reject(new Error('Les deux mots de passe ne sont pas identiques.'));
-          return api('nouveau-mdp', { defi: defi, code: code.value, mdp: m1.value, retenir: retenir.checked }).then(function (r) {
+          return api('nouveau-mdp', { jeton: jeton, defi: defi, code: code.value, mdp: m1.value, retenir: retenir.checked }).then(function (r) {
             history.replaceState(null, '', '#/');
             hashPrecedent = location.hash;
             return entrer(r);
@@ -1194,7 +1717,12 @@
         h('div', { class: 'r-grille r-grille--3 u-mt18' },
           champ('Rubrique', rubrique), champ('Rédacteur', auteur1), champ('Co-rédacteur (facultatif)', auteur2)),
         h('div', { class: 'u-mt18' },
-          champ('Mots-clés', tags, 'Séparés par des virgules, 8 maximum (ex. : Élections, Assemblée nationale).'))),
+          champ('Mots-clés', tags, 'Séparés par des virgules, 8 maximum (ex. : Élections, Assemblée nationale).')),
+        h('div', { class: 'u-mt18' },
+          champ('Question d’accroche', accroche, 'Une question courte qui donne envie de lire ton article, 90 caractères maximum. Elle s’affiche sous son titre quand il est proposé dans « À lire ensuite », sous un autre article.')),
+        h('div', { class: 'r-grille u-mt18' },
+          champ('Article similaire 1 (facultatif)', similaire1, 'Proposé dans « À lire ensuite », sous ton article.'),
+          champ('Article similaire 2 (facultatif)', similaire2, 'Les places restantes sont remplies automatiquement, dans la même rubrique.'))),
       h('div', { class: 'r-carte' },
         h('h2', { class: 'r-section-titre u-mt0', text: 'Image' }),
         anciens ? h('p', { class: 'r-aide', text: 'Pour cet article déjà publié, l’image dans le texte reste celle d’origine ; tu peux changer l’image des cartes ci-dessous.' }) : null,
@@ -1218,13 +1746,6 @@
         h('h2', { class: 'r-section-titre', text: 'Sources' }),
         h('p', { class: 'r-aide u-mb12', text: 'Une source par case, au format : NOM, année. Titre [en ligne]. Disponible sur : adresse [consulté le …]. Ajoute autant de cases que nécessaire.' }),
         sources.element),
-      h('div', { class: 'r-carte' },
-        h('h2', { class: 'r-section-titre u-mt0', text: '« À lire ensuite »' }),
-        h('p', { class: 'r-aide u-mb12', text: 'Le bloc de trois articles affiché sous chaque article du site.' }),
-        champ('Question d’accroche de ton article', accroche, 'Une question courte qui donne envie de le lire, 90 caractères maximum. Elle s’affiche sous son titre quand il est proposé sous un autre article.'),
-        h('div', { class: 'r-grille u-mt18' },
-          champ('Article similaire 1 (facultatif)', similaire1, 'Un article d’Agora sur un sujet proche du tien.'),
-          champ('Article similaire 2 (facultatif)', similaire2, 'Les places restantes sont remplies automatiquement, dans la même rubrique.'))),
       err,
       h('div', { class: 'r-carte r-actions r-actions--fin u-collant' }, etat, bBrouillon, bApercu, bEnvoyer));
     afficher(formulaireEl);
@@ -1563,7 +2084,13 @@
             if (oui) occupe(b, api('equipe-supprimer', { id: c.id }).then(function () { toast('Accès supprimé ✔'); route(); }).catch(function (e) { toast(e.message, true); }));
           });
         });
-        return [h('div', { class: 'r-champ' }, choix), b];
+        var bLien = h('button', { type: 'button', class: 'r-btn r-btn--clair' }, c.actif ? 'Nouveau mot de passe' : 'Renvoyer l’invitation');
+        bLien.addEventListener('click', function () {
+          confirmer(c.actif ? 'Envoyer un lien à ' + c.nom + ' ?' : 'Renvoyer l’invitation à ' + c.nom + ' ?', 'Un lien personnel pour choisir son mot de passe sera envoyé à ' + c.email + '. Il est valable 7 jours.' + (c.actif ? ' Son mot de passe actuel fonctionne jusque-là.' : ''), 'Envoyer').then(function (oui) {
+            if (oui) occupe(bLien, api('equipe-lien', { id: c.id }).then(function () { toast('Lien envoyé ✔'); }).catch(function (e) { toast(e.message, true); }));
+          });
+        });
+        return [h('div', { class: 'r-champ' }, choix), bLien, b];
       }
 
       afficher(
@@ -1596,7 +2123,9 @@
     /* une boîte de dialogue restée ouverte ne doit pas survivre à un changement d'écran */
     document.querySelectorAll('dialog.r-dialogue[open]').forEach(function (d) { d.dispatchEvent(new Event('cancel')); });
     var hash = location.hash.replace(/^#\/?/, '');
-    if (!session) return hash === 'mot-de-passe-oublie' ? vueOubli() : vueConnexion();
+    var lien = hash.match(/^mot-de-passe\/([0-9a-f]{48})$/);
+    if (lien && !session) return vueMotDePasse(lien[1]);
+    if (!session) return vueConnexion();
     var nav = document.getElementById('nav');
     nav.hidden = false;
     nav.querySelectorAll('[data-role]').forEach(function (a) {
