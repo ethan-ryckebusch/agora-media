@@ -679,6 +679,7 @@ $actions = [
         return ouvrirSession($c, ($entree['retenir'] ?? false) === true);
     },
     // choisir son mot de passe : uniquement avec le lien personnel envoyé par un administrateur
+    'lien' => function () { limiter('lien-voir', ip(), 60, 900); compteDuLien(); return ['ok' => true]; },   // encore valable ? n'envoie rien
     'oubli' => function () {
         limiter('oubli-ip', ip(), 10, 3600);
         $c = compteDuLien();

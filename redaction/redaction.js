@@ -1191,11 +1191,19 @@
 
   /* Accessible seulement avec le lien personnel envoyé par un administrateur. */
   function vueMotDePasse(jeton) {
-    var retour = h('p', { class: 'r-aide u-mt16' }, h('a', { href: '#/' }, '← Revenir à la connexion'));
-    ecranConnexion('Choisir mon mot de passe', 'Tu vas recevoir un code par e-mail pour confirmer que c’est bien toi.', [
+    var retour = h('p', { class: 'r-aide u-mt16' }, h('a', { href: '#/' }, session ? '← Revenir à l’espace rédaction' : '← Revenir à la connexion'));
+    /* un lien déjà utilisé ou périmé est annoncé dès l'ouverture */
+    document.getElementById('nav').hidden = true;
+    afficher(h('p', { class: 'r-chargement', text: 'Vérification du lien…' }));
+    api('lien', { jeton: jeton }).then(function () { if (encoreLa()) etape1(); }, function (e) {
+      if (encoreLa()) ecranConnexion(e.status === 403 ? 'Lien désactivé' : 'Un instant…', e.status === 403 ? 'Ce lien a déjà servi ou a expiré : il ne permet plus rien. Si tu as oublié ton mot de passe, demande un nouveau lien à un administrateur d’Agora.' : e.message, retour);
+    });
+    function encoreLa() { return location.hash.indexOf(jeton) >= 0; }
+
+    function etape1() { ecranConnexion('Choisir mon mot de passe', 'Tu vas recevoir un code par e-mail pour confirmer que c’est bien toi.', [
       formulaireSimple(h('button', { type: 'submit', class: 'r-btn' }, 'Recevoir un code'), function () {
         return api('oubli', { jeton: jeton }).then(function (r) { etape2(r.defi, r.email, r.vers); });
-      }), retour]);
+      }), retour]); }
 
     function etape2(defi, email, vers) {
       var code = champCode();
@@ -2124,7 +2132,7 @@
     document.querySelectorAll('dialog.r-dialogue[open]').forEach(function (d) { d.dispatchEvent(new Event('cancel')); });
     var hash = location.hash.replace(/^#\/?/, '');
     var lien = hash.match(/^mot-de-passe\/([0-9a-f]{48})$/);
-    if (lien && !session) return vueMotDePasse(lien[1]);
+    if (lien) return vueMotDePasse(lien[1]);
     if (!session) return vueConnexion();
     var nav = document.getElementById('nav');
     nav.hidden = false;
