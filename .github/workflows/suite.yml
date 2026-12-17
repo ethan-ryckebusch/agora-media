@@ -1,0 +1,29 @@
+# Agora — termine les publications demandées dans l'espace rédaction.
+# Quand la vérification d'un article est finie, GitHub prévient le serveur d'Agora, qui le met en ligne :
+# la personne qui a cliqué sur « Publier » n'a pas besoin de rester sur la page.
+# Cet appel n'a aucun pouvoir : le serveur ne publie que ce qu'un rédacteur en chef a déjà demandé.
+
+name: Terminer les publications
+
+on:
+  workflow_run:
+    workflows: ["Publier le site"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  prevenir:
+    name: Prévenir le serveur
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: |
+          for i in $(seq 20); do
+            r=$(curl -sS --max-time 60 -X POST https://www.agora-media.fr/api/suite \
+              -H 'Origin: https://agora-media.fr' -H 'X-Agora: 1' -H 'Content-Type: application/json' -d '{}' || true)
+            echo "$r"
+            case "$r" in *'"reste":0'*) exit 0 ;; esac
+            sleep 12
+          done
+          echo "Des publications restent en attente : elles seront reprises au prochain passage."

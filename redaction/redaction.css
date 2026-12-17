@@ -264,6 +264,7 @@ p { margin: 0; }
 .r-statut--relecture { background: #e0f4f3; color: #00706d; }
 .r-statut--corrections { background: #fff3e0; color: #b45309; }
 .r-statut--publie { background: #e3f4ea; color: var(--vert); }
+.r-statut--attente { background: #fff3e0; color: #b45309; }
 .r-statut--depublie { background: #fdecea; color: var(--rouge); }
 
 /* ---------------------------------------------------------------- aperçu */

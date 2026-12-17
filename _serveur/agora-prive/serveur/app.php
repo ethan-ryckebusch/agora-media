@@ -557,13 +557,12 @@ function prevenirCorrections(array $c, array $p, string $remarque): void {
 function numero(): int { global $entree; $n = $entree['numero'] ?? 0; if (!is_int($n) || $n < 1) throw new Refus('Requête invalide.'); return $n; }
 
 /* Publication : contrôle de TOUS les fichiers modifiés, vérification automatique, validation, fusion. */
-function publier(array $c): array {
-    $n = numero();
+function publier(array $c, int $n, string $attendu, bool $suite = false): array {
+    ignore_user_abort(true);   // page fermée en cours de route : on termine quand même
     $p = proposition($n);
     $b = $p['head']['ref'];
     reserveAdmin($c, $b);
     $sha = pointeBranche($b) ?? throw new Refus('Ce brouillon n’existe plus.', 409);
-    $attendu = champ('sha', 64);
     if ($attendu !== '' && !hash_equals($sha, $attendu)) throw new Refus('L’article a été modifié entre-temps. Relis-le avant de publier.', 409);
     $fichiers = gh('GET', repo("/compare/main...$sha"))['files'] ?? [];
     if (!$fichiers || count($fichiers) > 10) throw new Refus('Cette proposition ne contient rien à publier.', 409);
@@ -588,7 +587,13 @@ function publier(array $c): array {
     }
     $v = null;
     foreach (gh('GET', repo("/commits/$sha/check-runs"))['check_runs'] ?? [] as $x) if ($x['name'] === 'Vérifier et générer') { $v = $x; break; }
-    if (!$v || $v['status'] !== 'completed') return ['etat' => 'verification'];
+    if (!$v || $v['status'] !== 'completed') {
+        if (!$suite) return ['etat' => 'verification'];
+        // le serveur terminera seul : la demande est liée à cette version précise de l'article et à ce compte
+        fileAttente(); sql('INSERT OR REPLACE INTO file VALUES (?, ?, ?, ?, 0)', [$n, $sha, $c['id'], time()]);
+        journal($c, 'publication demandée', $p['title']);
+        return ['etat' => 'programme'];
+    }
     if ($v['conclusion'] !== 'success') throw new Refus('La vérification automatique a échoué : l’article contient une erreur (détails sur GitHub, onglet Actions).', 409);
     $deja = array_filter(gh('GET', repo("/pulls/$n/reviews?per_page=100")), fn ($r) => $r['state'] === 'APPROVED' && $r['commit_id'] === $sha);
     if (!$deja) gh('POST', repo("/pulls/$n/reviews"), ['event' => 'APPROVE', 'commit_id' => $sha, 'body' => 'Validé par ' . $c['nom'] . ' via l’espace rédaction.'], 'validation');
@@ -596,8 +601,47 @@ function publier(array $c): array {
     catch (ErreurGitHub $e) { if (in_array($e->statut, [405, 409], true)) return ['etat' => 'finalisation']; throw $e; }
     try { gh('DELETE', repo('/git/refs/heads/' . segments($b))); } catch (ErreurGitHub) { /* déjà supprimée */ }
     sql('DELETE FROM branches WHERE nom = ?', [$b]);
+    retirerDeLaFile($n);
     journal($c, 'publication', $p['title']);
     return ['etat' => 'publie'];
+}
+
+/* Publications demandées, en attente de la vérification automatique. Avancées par GitHub dès qu'elle
+   se termine (.github/workflows/suite.yml), ou par l'espace rédaction s'il est ouvert.
+   Tous les contrôles de publier() sont refaits à ce moment-là, avec le rôle actuel du compte. */
+const FILE_MAX = 1800;   // au-delà de 30 minutes, on abandonne et on prévient
+function fileAttente(): void { sql('CREATE TABLE IF NOT EXISTS file (numero INTEGER PRIMARY KEY, sha TEXT NOT NULL, compte TEXT NOT NULL, quand INTEGER NOT NULL, libre INTEGER NOT NULL)'); }
+function retirerDeLaFile(int $n): void { fileAttente(); sql('DELETE FROM file WHERE numero = ?', [$n]); }
+function avancerFile(): array {
+    fileAttente();
+    foreach (sql('SELECT * FROM file ORDER BY quand')->fetchAll() as $x) {
+        // réservée une minute : deux appels simultanés ne publient pas deux fois
+        if (sql('UPDATE file SET libre = ? WHERE numero = ? AND sha = ? AND libre <= ?', [time() + 60, $x['numero'], $x['sha'], time()])->rowCount() !== 1) continue;
+        $c = sql('SELECT * FROM comptes WHERE id = ?', [$x['compte']])->fetch();
+        $echec = null;
+        try {
+            if (!$c || !estChef($c)) throw new Refus('Le compte qui a demandé la publication n’en a plus le droit.', 403);
+            publier($c, (int) $x['numero'], $x['sha']);
+        } catch (Refus $e) { if ($e->statut < 500) $echec = $e->getMessage(); }
+        catch (ErreurGitHub $e) { error_log("agora file {$e->statut}: " . $e->getMessage()); }
+        if (!$echec && time() - $x['quand'] > FILE_MAX) $echec = 'La vérification automatique n’a pas abouti. Réessaie dans quelques minutes.';
+        sql('UPDATE file SET libre = ? WHERE numero = ? AND sha = ?', [time() + 3, $x['numero'], $x['sha']]);
+        if (!$echec || !sql('SELECT 1 FROM file WHERE numero = ? AND sha = ?', [$x['numero'], $x['sha']])->fetch()) continue;
+        $titre = '#' . $x['numero'];
+        try {
+            $p = gh('GET', repo('/pulls/' . $x['numero']));
+            $titre = preg_replace('/^(Article|Modification) : /u', '', $p['title']);
+            if (!empty($p['merged'])) { retirerDeLaFile((int) $x['numero']); continue; }   // déjà publiée
+        } catch (Throwable) { /* le titre n'est qu'un confort */ }
+        retirerDeLaFile((int) $x['numero']);
+        journal($c ?: null, 'publication échouée', "$titre : $echec");
+        if ($c) try {
+            envoyerMail($c['email'], "Publication impossible : $titre", ['titre' => 'L’article n’a pas été publié',
+                'texte' => ["Bonjour {$c['nom']},", "« $titre » n’a pas pu être mis en ligne :", $echec],
+                'bouton' => ['Revoir l’article', 'https://agora-media.fr/redaction/#/relecture']]);
+        } catch (Throwable) { /* l'échec reste dans le journal */ }
+    }
+    return array_map('intval', sql('SELECT numero FROM file')->fetchAll(PDO::FETCH_COLUMN));
 }
 
 /* ------------------------------------------------------------ robot rédacteur
@@ -859,7 +903,7 @@ $actions = [
         $b = branche();
         droitBranche($c, $b);
         [$o] = explode('/', DEPOT);
-        foreach (gh('GET', repo('/pulls?state=open&head=' . rawurlencode("$o:$b"))) as $p) if (($p['head']['ref'] ?? '') === $b) gh('PATCH', repo('/pulls/' . $p['number']), ['state' => 'closed']);
+        foreach (gh('GET', repo('/pulls?state=open&head=' . rawurlencode("$o:$b"))) as $p) if (($p['head']['ref'] ?? '') === $b) { retirerDeLaFile($p['number']); gh('PATCH', repo('/pulls/' . $p['number']), ['state' => 'closed']); }
         try { gh('DELETE', repo('/git/refs/heads/' . segments($b))); } catch (ErreurGitHub $e) { if (!in_array($e->statut, [404, 422], true)) throw $e; }
         sql('DELETE FROM branches WHERE nom = ?', [$b]);
         journal($c, 'brouillon supprimé', $b);
@@ -872,11 +916,15 @@ $actions = [
         reserveAdmin($c, $p['head']['ref']);
         $r = trim(champ('remarque', 4000)) ?: throw new Refus('Écris la remarque pour le rédacteur.');
         gh('POST', repo("/pulls/$n/reviews"), ['event' => 'REQUEST_CHANGES', 'body' => $r], 'validation');
+        retirerDeLaFile($n);
         journal($c, 'corrections demandées', "#$n");
         prevenirCorrections($c, $p, $r);
         return ['ok' => true];
     },
-    'publier' => fn () => publier(exiger('chef')),
+    'publier' => function () { global $entree; return publier(exiger('chef'), numero(), champ('sha', 64), ($entree['suite'] ?? false) === true); },
+    'publications' => function () { exiger(); return ['numeros' => avancerFile()]; },
+    // appelée par GitHub, sans connexion : ne fait que terminer ce qu'un rédacteur en chef a déjà demandé
+    'suite' => function () { limiter('suite', ip(), 120, 3600); return ['reste' => count(avancerFile())]; },
 ];
 
 if (!isset($actions[$action])) throw new Refus('Action inconnue.', 404);

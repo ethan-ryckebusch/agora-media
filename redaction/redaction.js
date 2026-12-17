@@ -167,11 +167,14 @@
   }
 
   /* Propositions en cours : branches redaction/* + pull requests ouvertes. */
-  function chargerPropositions() {
-    return Promise.all([
-      lire('/git/matching-refs/heads/redaction/'),
-      lire('/pulls?state=open&per_page=100')
-    ]).then(function (r) {
+  function chargerPropositions(numerosConnus) {
+    return (numerosConnus ? Promise.resolve(numerosConnus) : chargerPublications()).then(function (numeros) {
+      cache.publications = numeros;
+      return Promise.all([
+        lire('/git/matching-refs/heads/redaction/'),
+        lire('/pulls?state=open&per_page=100')
+      ]);
+    }).then(function (r) {
       var refs = r[0], prs = r[1];
       return Promise.all(refs.map(function (ref) {
         var branche = ref.ref.replace('refs/heads/', '');
@@ -196,7 +199,12 @@
     });
   }
 
+  /* Publications que le serveur est en train de terminer : numéros des propositions. */
+  function chargerPublications() { return api('publications').then(function (r) { return r.numeros; }).catch(function () { return []; }); }
+  function enPublication(p) { return !!(p.pr && cache.publications && cache.publications.indexOf(p.pr.number) >= 0); }
+
   function statutProposition(p) {
+    if (enPublication(p)) return { cle: 'attente', texte: 'Publication en cours' };
     if (!p.pr) return { cle: 'brouillon', texte: 'Brouillon' };
     var dernier = p.avis.filter(function (a) { return a.state === 'CHANGES_REQUESTED' || a.state === 'APPROVED'; }).pop();
     /* la demande de corrections reste active tant que le rédacteur n'a rien renvoyé depuis */
@@ -1275,16 +1283,82 @@
   function texteBrut(html) { var d = new DOMParser().parseFromString('<body>' + (html || '') + '</body>', 'text/html'); return d.body.textContent; }
   function urlImage(chemin) { return chemin ? new URL('../' + chemin, location.href).href : null; }
 
-  function vueTableau() {
-    afficher(h('p', { class: 'r-chargement', text: 'Chargement de tes articles…' }));
-    Promise.all([chargerArticles(true), chargerPropositions(), api('vues').catch(function () { return { vues: {} }; })]).then(function (r) {
+  /* Articles réellement en ligne, d'après le plan du site, mis en ligne en même temps que les pages.
+     null si on ne peut pas le savoir : on garde alors l'affichage habituel. */
+  function chargerEnLigne() {
+    var lecture = fetch(new URL('../sitemap.xml?t=' + Date.now(), location.href).href, { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (x) {
+      var liste = {}, n = 0;
+      (x.match(/\/article\/[^<]+(?=<\/loc>)/g) || []).forEach(function (u) { liste[decodeURIComponent(u.slice(9)).normalize('NFC')] = true; n++; });
+      return n ? liste : null;
+    }).catch(function () { return null; });
+    return Promise.race([lecture, new Promise(function (fini) { setTimeout(fini, 5000, null); })]);
+  }
+
+  /* Tant qu'une publication est en cours et que cet écran est affiché, il se met à jour tout seul. */
+  function suivrePublications(repere, recharger) {
+    var avant = (cache.publications || []).join();
+    if (!avant) return;
+    setTimeout(function tour() {
+      if (!repere.isConnected) return;
+      chargerPublications().then(function (n) {
+        if (!repere.isConnected) return;
+        if (n.join() === avant) { setTimeout(tour, 8000); return; }
+        recharger();
+      });
+    }, 8000);
+  }
+
+  /* repere : élément de l'écran actuel, lors d'une mise à jour automatique (sans écran de chargement) */
+  function vueTableau(repere) {
+    var hauteur = window.scrollY;
+    if (!repere) afficher(h('p', { class: 'r-chargement', text: 'Chargement de tes articles…' }));
+    /* d'abord les publications : un article qui vient de passer en ligne est alors bien dans la liste des publiés */
+    chargerPublications().then(function (numeros) {
+      return Promise.all([chargerArticles(true), chargerPropositions(numeros), api('vues').catch(function () { return { vues: {} }; }), chargerEnLigne()]);
+    }).then(function (r) {
+      if (repere && !repere.isConnected) return;
       var vues = r[2].vues || {};
       var articles = r[0], props = r[1].filter(function (p) { return p.type === 'article'; });
       var moi = session.auteur;
       var miens = function (a) { return estChef() || (moi && a.auteurs.indexOf(moi) >= 0) || a.soumis_par === session.compte; };
       /* les guides du robot sont dans « À relire » */
-      var enCours = props.filter(function (p) { return miens(p.article) && !(p.pr && p.article.soumis_par === 'robot'); });
+      var enCours = props.filter(function (p) { return miens(p.article) && !(p.pr && p.article.soumis_par === 'robot' && !enPublication(p)); });
       var publies = articles.filter(miens);
+      var enLigne = r[3], attente = {};
+      function lignePubliee(a) {
+        var dep = a.publie === false, attend = !dep && enLigne && !enLigne[a.slug.normalize('NFC')];
+        var el = ligne(attend ? null : urlImage(a.image), texteBrut(a.titre),
+          (a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (/\d{4}/.test(a.date_affichee || '') ? a.date_affichee : dateFr(a.publication)),
+          dep ? { cle: 'depublie', texte: 'Dépublié' } : attend ? { cle: 'attente', texte: 'Mise en ligne en cours' } : { cle: 'publie', texte: 'En ligne' },
+          [compteurVues(vues[a.slug]), dep || attend ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
+            h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier'),
+            estChef() ? boutonVisibilite(a) : null,
+            estChef() && dep ? boutonSupprimerDefinitif(a) : null]);
+        if (attend) attente[a.slug] = { a: a, el: el };
+        return el;
+      }
+      /* toutes les 10 secondes, pendant 15 minutes au plus, tant que cette liste est affichée */
+      function surveiller(reste) {
+        if (!reste || !Object.keys(attente).length) return;
+        setTimeout(function () {
+          var affiche = function () { return Object.keys(attente).some(function (s) { return attente[s].el.isConnected; }); };
+          if (!affiche()) return;
+          chargerEnLigne().then(function (liste) {
+            if (!affiche()) return;
+            if (liste) {
+              enLigne = liste;
+              Object.keys(attente).forEach(function (s) {
+                if (!liste[s.normalize('NFC')]) return;
+                var x = attente[s];
+                delete attente[s];
+                x.el.replaceWith(lignePubliee(x.a));
+                toast('« ' + texteBrut(x.a.titre) + ' » est en ligne ✔');
+              });
+            }
+            surveiller(reste - 1);
+          });
+        }, 10000);
+      }
 
       afficher(
         h('div', { class: 'r-actions u-entre' },
@@ -1296,23 +1370,18 @@
           var st = statutProposition(p);
           return ligne(urlImage(p.article.image), texteBrut(p.article.titre),
             (p.article.fiche_relecture ? 'Proposé par le robot' : nomsAuteurs(p.article.auteurs)) + ' · ' + (RUBRIQUES[p.article.rubrique] || ''),
-            st, [h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Modifier'),
+            st, enPublication(p) ? null : [h('a', { class: 'r-btn r-btn--clair', href: '#/editer/' + encodeURIComponent(p.branche) }, 'Modifier'),
               estChef() && p.pr ? h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire') : null,
               boutonSupprimer(p)], st.note);
         })) : h('p', { class: 'r-vide', text: 'Aucun article en cours.' }),
         h('h2', { class: 'r-section-titre', text: 'Publiés' }),
-        publies.length ? h('div', { class: 'r-liste' }, publies.map(function (a) {
-          var dep = a.publie === false;
-          return ligne(urlImage(a.image), texteBrut(a.titre),
-            (a.auteurs_affiches || nomsAuteurs(a.auteurs)) + ' · ' + (/\d{4}/.test(a.date_affichee || '') ? a.date_affichee : dateFr(a.publication)),
-            dep ? { cle: 'depublie', texte: 'Dépublié' } : { cle: 'publie', texte: 'En ligne' },
-            [compteurVues(vues[a.slug]), dep ? null : h('a', { class: 'r-btn r-btn--clair', href: new URL('../article/' + a.slug, location.href).href, target: '_blank', rel: 'noopener' }, 'Voir'),
-              h('a', { class: 'r-btn r-btn--clair', href: '#/editer/article:' + encodeURIComponent(a.slug) }, 'Modifier'),
-              estChef() ? boutonVisibilite(a) : null,
-              estChef() && dep ? boutonSupprimerDefinitif(a) : null]);
-        })) : h('p', { class: 'r-vide', text: 'Pas encore d’article publié.' })
+        publies.length ? h('div', { class: 'r-liste' }, publies.map(lignePubliee)) : h('p', { class: 'r-vide', text: 'Pas encore d’article publié.' })
       );
-    }).catch(erreurVue);
+      surveiller(90);
+      var titrePage = document.querySelector('.r-titre-page');
+      suivrePublications(titrePage, function () { vueTableau(titrePage); });
+      if (repere) window.scrollTo(0, hauteur);
+    }).catch(function (e) { if (!repere) erreurVue(e); });
   }
 
   function vueCompte() {
@@ -1761,10 +1830,11 @@
 
   /* ================================================================ relecture (rédac chef) */
 
-  function vueRelecture() {
+  function vueRelecture(repere) {
     if (!estChef()) { location.hash = '#/'; return; }
-    afficher(h('p', { class: 'r-chargement', text: 'Chargement des propositions…' }));
+    if (!repere) afficher(h('p', { class: 'r-chargement', text: 'Chargement des propositions…' }));
     Promise.all([chargerPropositions(), chargerEquipe()]).then(function (r) {
+      if (repere && !repere.isConnected) return;
       var prs = r[0].filter(function (p) { return p.pr; });
       afficher(
         h('h1', { class: 'r-titre-page', text: 'À relire' }),
@@ -1774,14 +1844,17 @@
           var st = p.type === 'equipe' ? { cle: 'relecture', texte: /^redaction\/questions-/.test(p.branche) ? 'FAQ' : 'Équipe' } : statutProposition(p);
           return ligne(urlImage(a.image), p.type === 'equipe' ? p.pr.title : texteBrut(a.titre),
             (p.type === 'equipe' ? '' : (a.fiche_relecture ? 'Proposé par le robot' : nomsAuteurs(a.auteurs)) + ' · ') + 'envoyé le ' + dateFr(p.pr.created_at) + (p.type === 'article' && !a.image ? ' · photo à ajouter' : ''),
-            st, h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire'));
+            st, enPublication(p) ? null : h('a', { class: 'r-btn', href: '#/relire/' + p.pr.number }, 'Relire'));
         })) : h('p', { class: 'r-vide', text: 'Rien à relire pour le moment. 🎉' }));
-    }).catch(erreurVue);
+      var titrePage = document.querySelector('.r-titre-page');
+      suivrePublications(titrePage, function () { vueRelecture(titrePage); });
+    }).catch(function (e) { if (!repere) erreurVue(e); });
   }
 
   /* Publie une proposition : horodatage (articles), puis le serveur vérifie les fichiers modifiés,
      attend le contrôle automatique de GitHub, valide et met en ligne. */
-  function publier(p, surEtape) {
+  /* suite : rend la main dès que la demande est enregistrée, le serveur termine seul. */
+  function publier(p, surEtape, suite) {
     var etape;
     if (p.type === 'article') {
       var a = JSON.parse(JSON.stringify(p.article));
@@ -1803,8 +1876,8 @@
     var debut = Date.now();
     return etape.then(function (sha) {
       return (function tour() {
-        return api('publier', { numero: p.pr.number, sha: sha }).then(function (r) {
-          if (r.etat === 'publie') return null;
+        return api('publier', { numero: p.pr.number, sha: sha, suite: !!suite }).then(function (r) {
+          if (r.etat === 'publie' || r.etat === 'programme') return r.etat;
           if (Date.now() - debut > 6 * 60 * 1000) throw new Error('La vérification prend trop de temps. Réessaie dans quelques minutes.');
           surEtape(r.etat === 'finalisation' ? 'Mise en ligne…' : 'Vérification automatique en cours…');
           return new Promise(function (ok) { setTimeout(ok, 5000); }).then(tour);
@@ -1819,15 +1892,16 @@
     Promise.all([chargerPropositions(), chargerArticles(true), chargerGabarit(), chargerEquipe()]).then(function (r) {
       var p = r[0].filter(function (x) { return x.pr && String(x.pr.number) === String(numero); })[0];
       if (!p) throw new Error('Cette proposition n’existe plus (déjà publiée ou refusée).');
+      if (enPublication(p)) throw new Error('Cet article est en cours de publication. Tu n’as rien à faire : il sera en ligne dans 2 à 3 minutes.');
       var etat = h('p', { class: 'r-aide', 'aria-live': 'polite' });
       var bPublier = h('button', { type: 'button', class: 'r-btn r-btn--vert', onclick: function () {
-        confirmer(p.type === 'equipe' ? 'Valider ce changement ?' : 'Publier cet article ?', p.type === 'equipe' ? 'Le changement prendra effet d’ici une minute.' : 'Il sera en ligne sur agora-media.fr d’ici 1 à 2 minutes.', p.type === 'equipe' ? 'Valider' : 'Publier').then(function (oui) { if (oui) go(); });
+        confirmer(p.type === 'equipe' ? 'Valider ce changement ?' : 'Publier cet article ?', p.type === 'equipe' ? 'Le changement prendra effet d’ici une minute.' : 'Il sera en ligne sur agora-media.fr d’ici 2 à 3 minutes. Tu pourras quitter la page.', p.type === 'equipe' ? 'Valider' : 'Publier').then(function (oui) { if (oui) go(); });
         function go() {
-        occupe(bPublier, publier(p, function (m) { etat.textContent = m; }).then(function () {
+        occupe(bPublier, publier(p, function (m) { etat.textContent = m; }, p.type === 'article').then(function (fin) {
           etat.textContent = '';
-          toast('Publié ✔ Le site sera à jour dans 1 à 2 minutes.');
+          toast(fin === 'programme' ? 'C’est parti ✔ Tu peux quitter cette page ou fermer l’onglet.' : 'Publié ✔ Le site sera à jour dans 1 à 2 minutes.');
           cache.articles = null;
-          location.hash = '#/relecture';
+          location.hash = fin === 'programme' ? '#/' : '#/relecture';
         }).catch(function (e) { etat.textContent = ''; toast(e.message, true); }));
         }
       } }, p.type === 'equipe' ? 'Valider' : 'Publier');
