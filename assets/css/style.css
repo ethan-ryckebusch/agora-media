@@ -1016,7 +1016,7 @@ a.pagination__lien:hover { color: var(--orange); }
   width: 240px;
   height: 427px;
   max-width: 100%;
-  margin: 0;
+  margin: 0 auto;
   padding: 0;
   border: 0;
 }

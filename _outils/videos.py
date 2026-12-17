@@ -18,10 +18,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 CHAINE = "UCtODjOr1u6c_5OelQr7mIYQ"
 MAXIMUM = 15
+HAUTEUR = 960   # vignettes de 540 × 960 : nettes aussi sur les écrans haute définition
 DOSSIER = Path(__file__).resolve().parent.parent / "assets/videos"
 NS = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
 
@@ -32,16 +33,28 @@ def telecharger(url):
 
 
 def vignette_ok(ident):
-    """Récupère la vignette si besoin ; vrai si elle est disponible."""
+    """Récupère la vignette si besoin ; vrai si elle est disponible.
+
+    Elle s'affiche en vertical (9:16), jusqu'à 240 px de large : on prend la vignette verticale
+    de YouTube, sinon la plus grande horizontale, recadrée au centre. La petite (480 × 360)
+    devient floue une fois agrandie : elle ne sert qu'en dernier recours, et est remplacée dès que possible."""
     vignette = DOSSIER / f"{ident}.jpg"
-    if not vignette.exists():
+    if vignette.exists():
+        with Image.open(vignette) as actuelle:
+            if actuelle.height >= 720:
+                return True
+    for nom in ("oardefault", "maxresdefault", "hqdefault"):
+        if nom == "hqdefault" and vignette.exists():
+            break
         try:
-            image = Image.open(io.BytesIO(telecharger(f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg")))
-            image.convert("RGB").save(vignette, "JPEG", quality=82, optimize=True)
+            image = Image.open(io.BytesIO(telecharger(f"https://i.ytimg.com/vi/{ident}/{nom}.jpg"))).convert("RGB")
+            hauteur = min(image.height, HAUTEUR)
+            image = ImageOps.fit(image, (round(hauteur * 9 / 16), hauteur), Image.LANCZOS)
+            image.save(vignette, "JPEG", quality=82, optimize=True, progressive=True)
+            return True
         except Exception as err:
-            print(f"Vignette {ident} ignorée : {err}")
-            return False
-    return True
+            print(f"Vignette {ident} ({nom}) indisponible : {err}")
+    return vignette.exists()
 
 
 def videos_des_articles():
