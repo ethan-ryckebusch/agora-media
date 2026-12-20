@@ -654,6 +654,11 @@ function imageStory(string $slug): ?string {
 function envoyerStories(): int {
     ignore_user_abort(true);
     storiesAttente();
+    // demande à la main : déposer par FTP « stories.txt », un nom d'article par ligne, à côté de ce fichier
+    if (is_file($f = __DIR__ . '/stories.txt')) {
+        $noms = preg_split('/\R/u', nfc((string) file_get_contents($f, false, null, 0, 2000)));
+        if (@unlink($f)) foreach (array_slice($noms ?: [], 0, 5) as $n) if (preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $n = trim($n))) sql('INSERT OR REPLACE INTO stories VALUES (?, ?, 0)', [$n, time()]);
+    }
     $reste = 0;
     foreach (sql('SELECT * FROM stories ORDER BY quand')->fetchAll() as $x) {
         $tard = time() - $x['quand'] > 21600;   // toujours pas d'image après 6 heures : on le dit, avec le lien
