@@ -232,6 +232,14 @@ p { margin: 0; }
 .r-zone figure { margin: 0 0 24px; padding: 8px; border: 2px dashed var(--ligne); border-radius: 12px; user-select: none; }
 .r-zone figure img { width: 100%; }
 .r-zone figcaption { font-size: 14px; color: var(--gris); }
+.r-zone figure.r-figure { border-style: solid; }
+.r-zone figure.r-figure img { width: auto; max-height: 340px; margin: 0 auto 6px; border-radius: 6px; }   /* réduite ici seulement : pleine largeur sur le site */
+.r-figure__outils { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.r-figure__outils .r-outil { background: var(--cream); }
+.r-figure__outils .r-outil:hover { background: #ffe6dc; }
+.r-zone .r-figure__absente { margin: 0 0 8px; padding: 24px 16px; border-radius: 8px; background: #fff3e0; font-size: 15px; text-align: center; }
+.r-image__apercu.r-image__apercu--texte { aspect-ratio: auto; min-height: 120px; }
+.r-image__apercu.r-image__apercu--texte img { width: auto; height: auto; max-width: 100%; max-height: 24vh; object-fit: contain; }
 .r-zone.est-vide { position: relative; }
 .r-zone.est-vide::before { content: attr(data-placeholder); position: absolute; right: 28px; color: #b3aaa1; pointer-events: none; }
 

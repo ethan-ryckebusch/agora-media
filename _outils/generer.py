@@ -152,6 +152,9 @@ SLUG = re.compile(r"^[\w-]+$")
 IMAGE = re.compile(r"^assets/img/articles/[\w.-]+\.(jpe?g|png|webp|avif)$", re.I)
 
 
+IMAGE_TEXTE = re.compile(r'<figure>\s*<img src="\.\./(assets/img/articles/[^"]+)" alt="([^"]*)">\s*<figcaption>([^<]*)</figcaption>\s*</figure>')
+
+
 VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
@@ -175,6 +178,15 @@ def valider(a, equipe):
     v = a.get("video")
     if v is not None and not (isinstance(v, dict) and VIDEO.match(str(v.get("id", ""))) and v.get("titre")):
         non("vidéo invalide")
+    # images dans le texte : hébergées par Agora, décrites et créditées, comme l'image principale
+    dans = IMAGE_TEXTE.findall(a["corps"])
+    if len(dans) != len(re.findall(r"<\s*img\b", a["corps"], re.I)):
+        non("une image du texte est invalide, ou n'a pas de crédit")
+    for src, alt, credit in dans:
+        if not IMAGE.match(src) or not (RACINE / src).exists():
+            non(f"image du texte introuvable ({src})")
+        if not alt.strip() or len(html.unescape(credit).replace("©", "").strip()) < 2:
+            non(f"description ou crédit manquant pour une image du texte ({src})")
     if attend_photo(a):
         return
     if not IMAGE.match(a.get("image", "")):

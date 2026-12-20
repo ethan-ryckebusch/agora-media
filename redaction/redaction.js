@@ -10,6 +10,7 @@
   if (window.top !== window.self) { document.documentElement.textContent = ''; return; }
 
   var SERVEUR = 'https://www.agora-media.fr/api/';   /* serveur de connexion (code dans _serveur/) */
+  var BRUT = 'https://raw.githubusercontent.com/ethan-ryckebusch/agora-media/';   // images des brouillons (dépôt public)
   var RUBRIQUES = { 'société': 'Société', 'économie': 'Économie', 'international': 'International', 'histoire': 'Histoire', 'institutions': 'Institutions' };
   var ROLES = { redacteur: 'Rédacteur·rice', chef: 'Rédacteur·rice en chef', admin: 'Administrateur·rice' };
   var MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
@@ -72,8 +73,9 @@
         h('button', { type: 'button', class: 'r-dialogue__fermer', 'aria-label': 'Fermer', onclick: function () { fermer({ ok: false }); } }, '×'),
         h('h2', { class: 'r-dialogue__titre', id: 'r-dialogue-titre', text: o.titre }),
         o.texte ? h('p', { class: 'r-dialogue__texte', text: o.texte }) : null,
+        o.contenu || null,
         (o.champs || []).map(function (c) {
-          var el = h('input', { type: c.type || 'text', value: c.valeur || '', autocomplete: 'off', spellcheck: 'false', placeholder: c.placeholder || null });
+          var el = h('input', { type: c.type || 'text', value: c.valeur || '', autocomplete: 'off', spellcheck: c.correcteur ? 'true' : 'false', placeholder: c.placeholder || null, maxlength: c.max || null });
           champs[c.cle] = el;
           return champ(c.libelle, el, c.aide);
         }),
@@ -322,26 +324,46 @@
       return r + '<' + b.tag + '>' + b.html + '</' + b.tag + '>';
     }).join('\n\n');
   }
-  function htmlVersZone(html, zone) {
-    /* Les figures des anciens articles sont conservées telles quelles (bloc non modifiable). */
-    var doc = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
-    var blocs = [];
+  /* Image placée dans le texte. brut : le HTML exact enregistré dans l'article.
+     images : { url(chemin), connue(chemin) } pour les images modifiables ; null pour l'image d'origine d'un ancien article. */
+  function lireFigure(brut) {
+    var f = new DOMParser().parseFromString(brut, 'text/html').querySelector('figure');
+    var img = f && f.querySelector('img'), cap = f && f.querySelector('figcaption');
+    return { chemin: img ? (img.getAttribute('src') || '').replace(/^\.\.\//, '') : '', alt: img ? img.getAttribute('alt') || '' : '', credit: cap ? cap.textContent.trim() : '' };
+  }
+  function ecrireFigure(x) {
+    return '      <figure>\n        <img src="../' + x.chemin + '" alt="' + esc(x.alt) + '">\n        <figcaption>' + escTexte(x.credit) + '</figcaption>\n      </figure>';
+  }
+  function creerFigure(brut, images) {
+    var x = lireFigure(brut), fig = h('figure', { contenteditable: 'false', 'data-figure': brut });
+    if (!images) {
+      if (x.chemin) fig.appendChild(h('img', { src: new URL('../' + x.chemin, location.href).href, alt: x.alt }));
+      fig.appendChild(h('figcaption', { text: (x.credit ? x.credit + ' — ' : '') + 'image d’origine (non modifiable ici)' }));
+      return fig;
+    }
+    fig.className = 'r-figure';
+    var la = images.connue(x.chemin);
+    fig.appendChild(la ? h('img', { src: images.url(x.chemin), alt: x.alt }) : h('p', { class: 'r-figure__absente', text: 'Cette image n’a pas été enregistrée : clique sur « Modifier » pour la choisir à nouveau.' }));
+    fig.appendChild(h('figcaption', { text: x.credit }));
+    function b(action, texte, titre) { return h('button', { type: 'button', class: 'r-outil', 'data-action': action, title: titre, 'aria-label': titre }, texte); }
+    fig.appendChild(h('div', { class: 'r-figure__outils' }, b('modifier', 'Modifier', 'Modifier l’image, sa description ou son crédit'),
+      b('monter', '↑', 'Monter l’image'), b('descendre', '↓', 'Descendre l’image'), b('retirer', 'Retirer', 'Retirer l’image du texte')));
+    return fig;
+  }
+  function htmlVersZone(html, zone, images, premiereFigee) {
+    /* L'image d'origine des anciens articles est conservée telle quelle (bloc non modifiable). */
+    var blocs = [], figures = 0;
     var morceaux = html.split(/(\n?\s*<figure>[\s\S]*?<\/figure>)/);
     morceaux.forEach(function (m) {
-      if (/^\s*<figure>/.test(m)) { blocs.push({ tag: 'figure', brut: m.replace(/^\n/, '') }); return; }
+      if (/^\s*<figure>/.test(m)) { blocs.push({ tag: 'figure', brut: m.replace(/^\s*\n/, '') }); return; }
       var d = new DOMParser().parseFromString('<body>' + m + '</body>', 'text/html');
       blocs = blocs.concat(nettoyerVersBlocs(d.body));
     });
     vider(zone);
     blocs.forEach(function (b) {
       if (b.tag === 'figure') {
-        var f = new DOMParser().parseFromString(b.brut, 'text/html').querySelector('figure');
-        var fig = h('figure', { contenteditable: 'false', 'data-figure': b.brut });
-        var img = f && f.querySelector('img');
-        if (img) fig.appendChild(h('img', { src: new URL(img.getAttribute('src'), new URL('../article/', location.href)).href, alt: img.getAttribute('alt') || '' }));
-        var cap = f && f.querySelector('figcaption');
-        fig.appendChild(h('figcaption', { text: (cap ? cap.textContent + ' — ' : '') + 'image d’origine (non modifiable ici)' }));
-        zone.appendChild(fig);
+        zone.appendChild(creerFigure(b.brut, images && !(premiereFigee && !figures) ? images : null));
+        figures++;
         return;
       }
       var el;
@@ -349,7 +371,6 @@
       else { el = document.createElement(b.tag); remplirInline(el, b.html); }
       zone.appendChild(el);
     });
-    void doc;
   }
   /* Insère du HTML inline déjà nettoyé (strong/em/a/br) sans jamais utiliser innerHTML sur du contenu brut. */
   function remplirInline(el, html) {
@@ -612,8 +633,8 @@
         if (!p) { p = document.createElement('p'); zone.insertBefore(p, c); }
         p.appendChild(c);
       });
-      if (!feuilles().length && !zone.querySelector('figure')) {
-        vider(zone);
+      if (!feuilles().length) {
+        if (!zone.querySelector('figure')) vider(zone);   // sinon : un paragraphe où écrire, après l'image
         var v = document.createElement('p'); v.appendChild(document.createElement('br')); zone.appendChild(v);
         if (n && zone.contains(document.activeElement)) n = [v, 0, v, 0];
         touche = true;
@@ -850,6 +871,58 @@
       });
     }
 
+    /* ------------------------------------------------ images dans le texte */
+    function figuresAjoutees() { return zone.querySelectorAll('figure.r-figure'); }
+    function placerImage(fichier) {
+      if (figuresAjoutees().length >= IMAGES_MAX) { toast(IMAGES_MAX + ' images au maximum dans le texte.', true); return; }
+      var pos = lirePosition() || derniere;
+      dialogueImage(null, fichier).then(function (x) {
+        zone.focus();
+        if (pos) poser(pos);
+        if (!x) return;
+        if (x.nouvelle) options.images.ajouter(x.chemin, x.nouvelle);
+        ranger();
+        var liste = feuilles(), f = liste[pos ? Math.min(pos.de.b, liste.length - 1) : liste.length - 1];
+        var repere = f.tagName === 'LI' ? f.parentNode : f, fig = creerFigure(ecrireFigure(x), options.images);
+        // après le paragraphe du curseur ; un paragraphe vide est remplacé
+        zone.insertBefore(fig, repere.nextSibling);
+        if (f.tagName === 'P' && !f.textContent.trim()) f.remove();
+        var suite = fig.nextElementSibling;
+        if (!suite || suite.tagName === 'FIGURE') { suite = document.createElement('p'); suite.appendChild(document.createElement('br')); zone.insertBefore(suite, fig.nextSibling); }
+        var apres = feuilleDe(suite) || suite.querySelector('li'), b = feuilles().indexOf(apres);
+        poser({ de: { b: b, c: 0 }, a: { b: b, c: 0 } });
+        marquerVide(); noter(); majEtat(); options.surModif();
+        fig.scrollIntoView({ block: 'center' });
+        if (options.images.premierOccupe && Array.prototype.filter.call(zone.children, function (e) { return e.textContent.trim(); })[1] === fig)
+          toast('L’image principale s’affiche déjà après le premier paragraphe : descends celle-ci avec ↓.', true);
+      });
+    }
+    zone.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('.r-figure__outils button');
+      if (!b) return;
+      e.preventDefault();
+      var fig = b.closest('figure'), action = b.getAttribute('data-action');
+      if (action === 'modifier') {
+        dialogueImage(lireFigure(fig.getAttribute('data-figure')), null, options.images).then(function (x) {
+          if (!x || !fig.isConnected) return;
+          if (x.nouvelle) options.images.ajouter(x.chemin, x.nouvelle);
+          zone.replaceChild(creerFigure(ecrireFigure(x), options.images), fig);
+          noter(); options.surModif();
+        });
+        return;
+      }
+      if (action === 'retirer') { fig.remove(); ranger(); toast('Image retirée. ⌘Z pour annuler.'); }
+      else {
+        var voisin = action === 'monter' ? fig.previousElementSibling : fig.nextElementSibling;
+        if (!voisin) return;
+        zone.insertBefore(fig, action === 'monter' ? voisin : voisin.nextSibling);
+        fig.scrollIntoView({ block: 'center' });
+        b.focus({ preventScroll: true });
+      }
+      dernierEditeur = moi;
+      noter(); majEtat(); options.surModif();
+    });
+
     /* ------------------------------------------------ insertion et copie */
     function inserer(blocs) {
       if (!blocs.length) return;
@@ -961,7 +1034,8 @@
     }
     ajouter(barre, [
       h('span', { class: 'r-sep' }),
-      outil('Lien', 'Ajouter ou modifier un lien', lier, null, function (segs, pos) { return !!lienSous(pos); })
+      outil('Lien', 'Ajouter ou modifier un lien', lier, null, function (segs, pos) { return !!lienSous(pos); }),
+      options.images ? outil('Image', 'Ajouter une image dans le texte', function () { placerImage(); }) : null
     ]);
     if (!options.sources) ajouter(barre, [
       h('span', { class: 'r-sep' }),
@@ -973,6 +1047,8 @@
     zone.addEventListener('paste', function (e) {
       e.preventDefault();
       var html = e.clipboardData.getData('text/html'), blocs = [];
+      var colle = options.images && !e.clipboardData.getData('text/plain') && Array.prototype.filter.call(e.clipboardData.files || [], function (f) { return /^image\//.test(f.type); })[0];
+      if (colle) { placerImage(colle); return; }
       if (html) blocs = blocsColles(new DOMParser().parseFromString(html, 'text/html').body);
       if (!blocs.length) blocs = blocsTexte(e.clipboardData.getData('text/plain'));
       inserer(blocs);
@@ -992,6 +1068,22 @@
       else if (k === 'y') raccourci(function () { voyager(1); });
       else if (k !== 'u') return;   // pas de souligné dans les articles
       e.preventDefault();
+    });
+    /* Effacer juste après ou juste avant une image : seule l'image part, le texte voisin ne bouge pas. */
+    zone.addEventListener('beforeinput', function (e) {
+      var sens = /^delete.*Backward$/.test(e.inputType) ? -1 : /^delete.*Forward$/.test(e.inputType) ? 1 : 0;
+      var pos = sens && lirePosition();
+      if (!pos || !vide(pos)) return;
+      var f = feuilles()[pos.de.b];
+      if (sens < 0 ? pos.de.c > 0 : pos.de.c < longueur(lireMorceaux(f)) && f.textContent) return;
+      if (f.tagName === 'LI' && (sens < 0 ? f.previousElementSibling : f.nextElementSibling)) return;
+      var haut = f.tagName === 'LI' ? f.parentNode : f, voisin = sens < 0 ? haut.previousElementSibling : haut.nextElementSibling;
+      if (!voisin || voisin.tagName !== 'FIGURE') return;
+      e.preventDefault();
+      if (!voisin.classList.contains('r-figure')) return;   // image d'origine d'un ancien article : jamais effacée
+      voisin.remove();
+      poser(pos); noter(); majEtat(); options.surModif();
+      toast('Image retirée. ⌘Z pour annuler.');
     });
     zone.addEventListener('beforeinput', function (e) {   // menus « Édition » et « Format » du navigateur, clavier du téléphone
       var a = { historyUndo: function () { voyager(-1); }, historyRedo: function () { voyager(1); }, formatUnderline: function () {} }[e.inputType];
@@ -1041,7 +1133,7 @@
         return options.sources ? html.split('\n\n').join('\n') : html;
       },
       charger: function (html) {
-        htmlVersZone(html || '', zone);
+        htmlVersZone(html || '', zone, options.images, options.images && options.images.premiereFigee);
         ranger();
         passe = []; rang = -1; derniere = null;
         noter();
@@ -1051,19 +1143,82 @@
 
   /* ================================================================ image */
 
-  function traiterImage(fichier, cadrage) {
+  var IMAGES_MAX = 4;   // images ajoutées dans le texte d'un article
+
+  /* Image du texte : mêmes obligations que l'image principale (description et crédit).
+     actuelle : { chemin, alt, credit } pour une modification. Renvoie { chemin, alt, credit, nouvelle } ou null. */
+  function dialogueImage(actuelle, fichierInitial, images) {
+    var nouvelle = null, choisi = null, encours = null, la = actuelle && images.connue(actuelle.chemin);
+    var apercu = h('div', { class: 'r-image__apercu r-image__apercu--texte' }, la ? h('img', { src: images.url(actuelle.chemin), alt: '' }) : 'Aucune image');
+    var entree = h('input', { type: 'file', id: 'r-fichier-texte', class: 'r-fichier__input', accept: 'image/jpeg,image/png,image/webp,image/avif' });
+    var nom = h('span', { class: 'r-fichier__nom', text: la ? 'Image actuelle' : 'Aucune image choisie' });
+    var info = h('p', { class: 'r-aide', 'aria-live': 'polite' });
+    var cadrage = h('select', null, [['entiere', 'Image entière'], ['haut', 'Recadrée en 4:3, haut'], ['centre', 'Recadrée en 4:3, centre'], ['bas', 'Recadrée en 4:3, bas']].map(function (c) { return h('option', { value: c[0] }, c[1]); }));
+    var blocCadrage = champ('Cadrage', cadrage);
+    blocCadrage.hidden = true;
+    function charger() {
+      if (!choisi) return;
+      var moi = encours = traiterImage(choisi, cadrage.value, { largeur: 1480, hauteur: 2000, qualite: 0.88 }).then(function (r) {
+        if (moi !== encours) return;
+        nouvelle = r; encours = null;
+        vider(apercu).appendChild(h('img', { src: r.url, alt: '' }));
+        nom.textContent = choisi.name;
+        blocCadrage.hidden = false;
+        info.textContent = r.largeur + '×' + r.hauteur + ' pixels.' + (r.largeur < 740 ? ' ⚠️ Image petite : elle risque d’être floue dans l’article.' : '');
+      }).catch(function (e) { if (moi !== encours) return; encours = null; info.textContent = e.message; entree.value = ''; choisi = null; });
+    }
+    entree.addEventListener('change', function () { if (entree.files[0]) { choisi = entree.files[0]; charger(); } });
+    cadrage.addEventListener('change', charger);
+    if (fichierInitial) { choisi = fichierInitial; charger(); }
+    return dialogue({
+      titre: actuelle ? 'Modifier l’image' : 'Ajouter une image dans le texte',
+      texte: actuelle ? null : 'Elle se place après le paragraphe où se trouve le curseur.',
+      contenu: h('div', { class: 'u-pile' }, apercu,
+        h('div', { class: 'r-fichier' }, entree, h('label', { class: 'r-btn r-btn--clair', for: 'r-fichier-texte' }, la ? 'Changer l’image' : 'Choisir une image'), nom),
+        h('small', { class: 'r-aide', text: 'JPEG, PNG, WebP ou AVIF, 10 Mo maximum.' }), info, blocCadrage),
+      champs: [
+        { cle: 'alt', libelle: 'Description de l’image (obligatoire)', valeur: actuelle ? actuelle.alt : '', max: 200, correcteur: true, aide: 'Ce que montre l’image, pour les personnes malvoyantes et pour Google.' },
+        { cle: 'credit', libelle: 'Crédit (obligatoire)', valeur: actuelle ? actuelle.credit : '© ', max: 160, aide: 'Ex. : © AFP, © Wikimedia Commons, © IMAGE GÉNÉRÉE PAR IA.' }
+      ],
+      ok: actuelle ? 'Enregistrer' : 'Ajouter l’image',
+      valider: function (v) {
+        if (encours) return 'L’image est en cours de préparation. Réessaie dans un instant.';
+        if (!nouvelle && !la) return 'Choisis une image.';
+        if (!v.alt) return 'Décris l’image (texte alternatif) : c’est obligatoire pour l’accessibilité et Google.';
+        if (v.credit.replace(/©/g, '').trim().length < 2) return 'Indique le crédit de l’image (ex. « © AFP »).';
+        return null;
+      }
+    }).then(function (r) {
+      if (r.ok !== true) return null;
+      var base = ascii(slugifier(r.valeurs.alt)).slice(0, 50).replace(/^-+|-+$/g, '') || 'image';
+      return { alt: r.valeurs.alt, credit: r.valeurs.credit, nouvelle: nouvelle,
+        chemin: nouvelle ? 'assets/img/articles/' + base + '-' + Date.now().toString(36) + '.jpg' : actuelle.chemin };
+    });
+  }
+  /* Images du texte citées dans un article. */
+  function imagesDuTexte(html) {
+    return ((html || '').match(/<img src="\.\.\/assets\/img\/articles\/[^"]+"/g) || []).map(function (x) { return x.slice(13, -1); });
+  }
+  /* Adresse d'affichage : sur le site si l'image y est déjà, sinon sur le brouillon (dépôt public). */
+  function urlImageDe(chemin, branche) {
+    return branche && cache.chemins && !cache.chemins[chemin] ? BRUT + branche + '/' + chemin : urlImage(chemin);
+  }
+
+  /* options : { largeur, hauteur, qualite } ; cadrage « entiere » : proportions d'origine gardées */
+  function traiterImage(fichier, cadrage, options) {
+    var o = options || { largeur: 1600, hauteur: 1600, qualite: 0.92 };
     return new Promise(function (ok, ko) {
       if (!/^image\/(jpeg|png|webp|avif|gif)$/.test(fichier.type)) return ko(new Error('Format d’image non accepté (JPEG, PNG, WebP ou AVIF).'));
       if (fichier.size > 10 * 1024 * 1024) return ko(new Error('Image trop lourde : 10 Mo maximum. Réduis-la ou choisis-en une autre.'));
       var url = URL.createObjectURL(fichier);
       var img = new Image();
       img.onload = function () {
-        var ratio = 4 / 3, w = img.naturalWidth, hh = img.naturalHeight;
+        var w = img.naturalWidth, hh = img.naturalHeight, ratio = cadrage === 'entiere' ? w / hh : 4 / 3;
         var sw = w, sh = Math.round(w / ratio);
         if (sh > hh) { sh = hh; sw = Math.round(hh * ratio); }
         var sx = Math.round((w - sw) / 2);
         var sy = cadrage === 'haut' ? 0 : cadrage === 'bas' ? hh - sh : Math.round((hh - sh) / 2);
-        var lw = Math.min(1600, sw), lh = Math.round(lw / ratio);
+        var lw = Math.round(Math.min(o.largeur, sw, o.hauteur * ratio)), lh = Math.max(1, Math.round(lw / ratio));
         var c = document.createElement('canvas');
         c.width = lw; c.height = lh;
         var ctx = c.getContext('2d');
@@ -1077,7 +1232,7 @@
             ok({ base64: lecteur.result.split(',')[1], url: URL.createObjectURL(blob), largeur: lw, hauteur: lh, petite: sw < 1200 });
           };
           lecteur.readAsDataURL(blob);
-        }, 'image/jpeg', 0.92);   // original soigné : la version légère (WebP) est créée à la mise en ligne
+        }, 'image/jpeg', o.qualite);   // original soigné : la version légère (WebP) est créée à la mise en ligne
       };
       img.onerror = function () { URL.revokeObjectURL(url); ko(new Error('Image illisible.')); };
       img.src = url;
@@ -1089,7 +1244,8 @@
   /* L'aperçu ne peut exécuter aucun script ; seuls ses liens peuvent ouvrir un nouvel onglet. */
   var BAC = 'allow-same-origin allow-popups allow-popups-to-escape-sandbox';
 
-  function rendreArticle(a, gabarit, imageLocale) {
+  /* urlDe(chemin) : adresse d'une image pas encore en ligne, ou rien */
+  function rendreArticle(a, gabarit, urlDe) {
     var corps = a.corps || '';
     if (a.figure_auto && a.image) {
       var fig = '      <figure>\n        <img src="../' + a.image + '" alt="' + esc(a.image_alt) + '">' +
@@ -1129,7 +1285,8 @@
     /* adresses absolues (l'aperçu est isolé dans un cadre sans adresse propre) */
     var base = new URL('../article/', location.href).href;
     page = page.replace(/(href|src)="\.\.\/([^"]*)"/g, function (m, attr, p) {
-      if (imageLocale && attr === 'src' && p === a.image) return 'src="' + imageLocale + '"';
+      var u = attr === 'src' && urlDe && urlDe(p);
+      if (u) return 'src="' + esc(u) + '"';
       return attr + '="' + new URL('../' + p, base).href + '"';
     });
     /* liens de l'aperçu : adresse complète, ouverts dans un nouvel onglet */
@@ -1472,6 +1629,10 @@
         if (a.image && !imageUtiliseeAilleurs && cache.chemins && cache.chemins[a.image]) fichiers.push({ chemin: a.image, supprimer: true });
         var partage = a.image ? 'assets/img/partage/' + a.image.split('/').pop().replace(/\.[^.]+$/, '') + '.jpg' : null;
         if (partage && !imageUtiliseeAilleurs && cache.chemins && cache.chemins[partage]) fichiers.push({ chemin: partage, supprimer: true });
+        imagesDuTexte(a.corps).forEach(function (x) {
+          if (x !== a.image && cache.chemins && cache.chemins[x] && !autres.some(function (y) { return y.image === x || (y.corps || '').indexOf(x) >= 0; })
+            && !fichiers.some(function (f) { return f.chemin === x; })) fichiers.push({ chemin: x, supprimer: true });
+        });
         var page = 'article/' + a.slug + '.html';
         if (cache.chemins && cache.chemins[page]) fichiers.push({ chemin: page, supprimer: true });
         var branche = 'redaction/supprimer-' + ascii(a.slug).slice(0, 60) + '-' + Date.now().toString(36);
@@ -1579,7 +1740,7 @@
     var alt = h('input', { type: 'text', maxlength: '200', value: texteBrut(a.image_alt) });
     var legende = h('input', { type: 'text', maxlength: '160', value: texteBrut(a.image_legende || '') });
     var cadrage = h('select', null, ['haut', 'centre', 'bas'].map(function (c) { return h('option', { value: c, selected: c === 'centre' }, c === 'centre' ? 'Centre' : c === 'haut' ? 'Haut' : 'Bas'); }));
-    var apercuImg = h('div', { class: 'r-image__apercu' }, a.image ? h('img', { src: urlImage(a.image), alt: '' }) : 'Aucune image');
+    var apercuImg = h('div', { class: 'r-image__apercu' }, a.image ? h('img', { src: urlImageDe(a.image, ctx.branche), alt: '' }) : 'Aucune image');
     var fichier = h('input', { type: 'file', id: 'r-fichier', class: 'r-fichier__input', accept: 'image/jpeg,image/png,image/webp,image/avif' });
     var nomFichier = h('span', { class: 'r-fichier__nom', text: a.image ? 'Image actuelle' : 'Aucune image choisie' });
     var boutonChoisir = h('label', { class: 'r-btn r-btn--clair', for: 'r-fichier' }, a.image ? 'Changer l’image' : 'Choisir une image');
@@ -1588,7 +1749,7 @@
     var dernierFichier = null;
     function retirerImage() {
       imageNouvelle = null; dernierFichier = null; fichier.value = '';
-      vider(apercuImg).appendChild(a.image ? h('img', { src: urlImage(a.image), alt: '' }) : document.createTextNode('Aucune image'));
+      vider(apercuImg).appendChild(a.image ? h('img', { src: urlImageDe(a.image, ctx.branche), alt: '' }) : document.createTextNode('Aucune image'));
       nomFichier.textContent = a.image ? 'Image actuelle' : 'Aucune image choisie';
       infoImg.textContent = '';
       bRetirer.hidden = true;
@@ -1625,7 +1786,14 @@
     var simInitiaux = (a.similaires || []).filter(function (s) { return ctx.articles.some(function (x) { return x.slug === s && x.publie !== false; }); });
     var similaire1 = choixSimilaire(simInitiaux[0]);
     var similaire2 = choixSimilaire(simInitiaux[1]);
-    var corps = editeur({ libelle: 'Corps de l’article', placeholder: 'Écris ton article ici…', surModif: surModif });
+    var imagesTexte = {}, dejaLa = imagesDuTexte(a.corps);   // images ajoutées au texte depuis l'ouverture : chemin -> { base64, url }
+    var corps = editeur({ libelle: 'Corps de l’article', placeholder: 'Écris ton article ici…', surModif: surModif, images: {
+      url: function (c) { return imagesTexte[c] ? imagesTexte[c].url : urlImageDe(c, ctx.branche); },
+      connue: function (c) { return !!imagesTexte[c] || dejaLa.indexOf(c) >= 0 || !!(cache.chemins && cache.chemins[c]); },
+      ajouter: function (c, image) { imagesTexte[c] = image; },
+      premiereFigee: !a.figure_auto,     // anciens articles : l'image principale est dans le texte
+      premierOccupe: !!a.figure_auto
+    } });
     corps.charger(a.corps);
     var sourcesHtml = (a.sources || '').replace(/^\s*<p><strong>Sources :<\/strong><\/p>\n?/, '');
     var sources = listeSources(surModif);
@@ -1740,9 +1908,16 @@
         ajouter(err, h('p', { class: 'r-erreur', text: 'Un article porte déjà ce titre. Modifie légèrement le titre.' }));
         return;
       }
+      var citees = imagesDuTexte(r.donnees.corps);
+      if (citees.some(function (c) { return !imagesTexte[c] && dejaLa.indexOf(c) < 0 && !(cache.chemins && cache.chemins[c]); })) {
+        ajouter(err, h('p', { class: 'r-erreur', text: 'Une image du texte n’a pas été enregistrée : clique sur « Modifier » sous cette image pour la choisir à nouveau, ou retire-la.' }));
+        err.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
       var branche = ctx.branche || ('redaction/' + ascii(r.slug).slice(0, 70) + '-' + Date.now().toString(36));
       var fichiers = [{ chemin: '_contenu/articles/' + r.slug + '.json', contenu: JSON.stringify(r.donnees, null, 1) + '\n' }];
       if (imageNouvelle) fichiers.push({ chemin: r.donnees.image, base64: imageNouvelle.base64 });
+      citees.forEach(function (c) { if (imagesTexte[c]) fichiers.push({ chemin: c, base64: imagesTexte[c].base64 }); });
       var titreTxt = texteBrut(r.donnees.titre);
       occupe(bouton, commit(branche, fichiers, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt + '\n\nProposé par ' + session.nom + ' via l’espace rédaction.').then(function () {
         if (!versRelecture || ctx.pr) return null;
@@ -1765,7 +1940,10 @@
         var d = r.donnees;
         d.slug = r.slug;
         if (imageNouvelle) d.image = d.image || 'apercu.jpg';
-        var page = rendreArticle(d, g, imageNouvelle ? imageNouvelle.url : null);
+        var page = rendreArticle(d, g, function (c) {
+          if (imageNouvelle && c === d.image) return imageNouvelle.url;
+          return imagesTexte[c] ? imagesTexte[c].url : /^assets\/img\/articles\//.test(c) ? urlImageDe(c, ctx.branche) : null;
+        });
         var cadre = h('iframe', { class: 'r-apercu', sandbox: BAC, title: 'Aperçu de l’article' });
         cadre.srcdoc = page;
         var fermer = h('button', { type: 'button', class: 'r-btn r-btn--clair', onclick: function () { boite.remove(); formulaireEl.hidden = false; } }, '← Revenir à l’édition');
@@ -1818,7 +1996,7 @@
         h('div', { class: 'r-grille' }, champ('Lien YouTube', videoUrl), champ('Titre de la vidéo', videoTitre))),
       h('div', { class: 'r-carte' },
         h('h2', { class: 'r-section-titre u-mt0', text: 'Article' }),
-        h('p', { class: 'r-aide u-mb12', text: '« Titre » pour une grande partie, « Partie » pour une sous-partie, « Corps » pour le texte. L’image se place automatiquement après le premier paragraphe.' }),
+        h('p', { class: 'r-aide u-mb12', text: '« Titre » pour une grande partie, « Partie » pour une sous-partie, « Corps » pour le texte. L’image principale se place automatiquement après le premier paragraphe. Pour en ajouter d’autres, clique sur « Image ».' }),
         corps.element,
         h('h2', { class: 'r-section-titre', text: 'Sources' }),
         h('p', { class: 'r-aide u-mb12', text: 'Une source par case, au format : NOM, année. Titre [en ligne]. Disponible sur : adresse [consulté le …]. Ajoute autant de cases que nécessaire.' }),
@@ -1931,7 +2109,9 @@
             return 'data:image/jpeg;base64,' + f.content.replace(/\n/g, '');
           }).catch(function () { return null; });
         }
-        img.then(function (u) { cadre.srcdoc = rendreArticle(a, r[2], u); });
+        img.then(function (u) { cadre.srcdoc = rendreArticle(a, r[2], function (c) {
+          return u && c === a.image ? u : /^assets\/img\/articles\//.test(c) ? urlImageDe(c, p.branche) : null;
+        }); });
         contenu = h('div', null,
           a.fiche_relecture ? h('details', { class: 'r-carte r-fiche', open: true }, h('summary', { class: 'r-section-titre u-mt0', text: 'Fiche de relecture du robot' }), h('div', { class: 'r-fiche__texte u-mt10', text: a.fiche_relecture })) : null,
           cadre);

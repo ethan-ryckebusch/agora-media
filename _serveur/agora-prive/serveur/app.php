@@ -103,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 if (!$dev && ($_SERVER['HTTPS'] ?? '') !== 'on' && ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https') repondre(['erreur' => 'Connexion non sécurisée.'], 403);
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' || ($_SERVER['HTTP_X_AGORA'] ?? '') !== '1'
     || !str_starts_with($_SERVER['CONTENT_TYPE'] ?? '', 'application/json')) repondre(['erreur' => 'Requête invalide.'], 400);
-if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 8_000_000) repondre(['erreur' => 'Envoi trop volumineux.'], 413);
+if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 24_000_000) repondre(['erreur' => 'Envoi trop volumineux.'], 413);
 
 $action = trim(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen('/api')), '/');
 $entree = json_decode((string) file_get_contents('php://input'), true);
@@ -444,6 +444,18 @@ function controlerQuestions(mixed $d): void {
         }
     }
 }
+/* Images dans le texte : hébergées par Agora, décrites et créditées, comme l'image principale. */
+function controlerImagesDuTexte(string $corps): void {
+    $n = preg_match_all('~<\s*img\b~i', $corps);
+    if ($n > 6) throw new Refus('Trop d’images dans le texte : 4 au maximum en plus de l’image principale.');
+    preg_match_all('~<figure>\s*<img src="\.\./(assets/img/articles/[^"]+)" alt="([^"]*)">\s*<figcaption>([^<]*)</figcaption>\s*</figure>~u', $corps, $m, PREG_SET_ORDER);
+    if (count($m) !== $n) throw new Refus('Une image du texte est invalide, ou n’a pas de crédit.');
+    foreach ($m as $x) {
+        if (!preg_match(IMAGE, $x[1])) throw new Refus('Image du texte invalide.');
+        if (trim($x[2]) === '') throw new Refus('Décris chaque image du texte (texte alternatif).');
+        if (mb_strlen(trim(str_replace('©', '', html_entity_decode($x[3], ENT_QUOTES, 'UTF-8')))) < 2) throw new Refus('Indique le crédit de chaque image du texte (ex. « © AFP »).');
+    }
+}
 function controlerFichier(array $c, array $f, array $equipe): array {
     $p = $f['chemin'] ?? null;
     if (!is_string($p) || strlen($p) > 400 || !mb_check_encoding($p, 'UTF-8')) throw new Refus('Fichier invalide.');
@@ -476,6 +488,7 @@ function controlerFichier(array $c, array $f, array $equipe): array {
         if (isset($d['accroche']) && !(is_string($d['accroche']) && mb_strlen($d['accroche']) <= 120)) throw new Refus('Question d’accroche invalide.');
         if (isset($d['similaires']) && !(is_array($d['similaires']) && array_is_list($d['similaires']) && count($d['similaires']) <= 2
             && array_all($d['similaires'], fn ($s) => is_string($s) && preg_match('~^[\p{L}\p{N}-]{1,140}$~uD', $s)))) throw new Refus('Articles similaires invalides.');
+        controlerImagesDuTexte($d['corps']);
         $img = $d['image'] ?? '';
         if ($img !== '' && $img !== null && !(is_string($img) && preg_match(IMAGE, $img))) throw new Refus('Image invalide.');
         if (!estChef($c)) {
@@ -502,7 +515,7 @@ function enregistrer(array $c): array {
     $b = branche();
     global $entree;
     $fichiers = $entree['fichiers'] ?? null;
-    if (!is_array($fichiers) || !$fichiers || count($fichiers) > 6) throw new Refus('Requête invalide.');
+    if (!is_array($fichiers) || !$fichiers || count($fichiers) > 12) throw new Refus('Requête invalide.');
     reserveAdmin($c, $b);
     $tete = pointeBranche($b);
     if ($tete !== null) droitBranche($c, $b);
@@ -511,6 +524,15 @@ function enregistrer(array $c): array {
     foreach ($fichiers as $f) { if (!is_array($f)) throw new Refus('Requête invalide.'); $prets[] = controlerFichier($c, $f, $equipe); }
     $base = $tete ?? pointeBranche('main');
     $arbre = [];
+    // images ajoutées par ce brouillon mais que l'article n'utilise plus : retirées, elles n'iront pas sur le site
+    $textes = array_column(array_filter($prets, fn ($f) => preg_match(ARTICLE, $f['path']) && isset($f['contenu'])), 'contenu');
+    if ($tete !== null && count($textes) === 1) {
+        $d = json_decode($textes[0], true);
+        foreach (gh('GET', repo("/compare/main...$tete"))['files'] ?? [] as $f) {
+            if (($f['status'] ?? '') !== 'added' || !preg_match(IMAGE, $f['filename']) || in_array($f['filename'], array_column($prets, 'path'), true)) continue;
+            if ($f['filename'] !== ($d['image'] ?? '') && !str_contains($d['corps'], $f['filename'])) $arbre[] = ['path' => $f['filename'], 'mode' => '100644', 'type' => 'blob', 'sha' => null];
+        }
+    }
     foreach ($prets as $f) {
         $sha = null;
         if (empty($f['supprimer'])) $sha = gh('POST', repo('/git/blobs'), ['content' => base64_encode($f['binaire'] ?? $f['contenu']), 'encoding' => 'base64'])['sha'];
@@ -565,7 +587,7 @@ function publier(array $c, int $n, string $attendu, bool $suite = false): array 
     $sha = pointeBranche($b) ?? throw new Refus('Ce brouillon n’existe plus.', 409);
     if ($attendu !== '' && !hash_equals($sha, $attendu)) throw new Refus('L’article a été modifié entre-temps. Relis-le avant de publier.', 409);
     $fichiers = gh('GET', repo("/compare/main...$sha"))['files'] ?? [];
-    if (!$fichiers || count($fichiers) > 10) throw new Refus('Cette proposition ne contient rien à publier.', 409);
+    if (!$fichiers || count($fichiers) > 24) throw new Refus('Cette proposition ne contient rien à publier.', 409);
     foreach ($fichiers as $f) {
         foreach (array_filter([$f['filename'], $f['previous_filename'] ?? null]) as $nom) {
             $nom = nfc($nom);
