@@ -54,6 +54,11 @@ jobs:
       - name: Alléger les images (WebP)
         run: python _outils/images.py _site
 
+      - name: Créer la story des nouveaux articles
+        if: github.event_name != 'pull_request'
+        continue-on-error: true   # le site est mis en ligne même sans story
+        run: python _outils/story/creer.py _site/assets/stories --recents
+
       - name: Envoyer le site généré
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

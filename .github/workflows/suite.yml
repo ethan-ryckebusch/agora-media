@@ -1,6 +1,7 @@
 # Agora — termine les publications demandées dans l'espace rédaction.
 # Quand la vérification d'un article est finie, GitHub prévient le serveur d'Agora, qui le met en ligne :
 # la personne qui a cliqué sur « Publier » n'a pas besoin de rester sur la page.
+# Après la mise en ligne, le serveur envoie aussi la story du nouvel article par e-mail à l'administrateur.
 # Cet appel n'a aucun pouvoir : le serveur ne publie que ce qu'un rédacteur en chef a déjà demandé.
 
 name: Terminer les publications

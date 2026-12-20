@@ -302,6 +302,7 @@ function masquer(string $e): string { [$a, $b] = explode('@', $e, 2); return mb_
 function mailTexte(array $m): string {
     $p = $m['texte'];
     if (isset($m['code'])) $p[] = '    ' . $m['code'];
+    if (isset($m['copier'])) $p[] = $m['copier'];
     if (isset($m['bouton'])) $p[] = $m['bouton'][0] . ' : ' . $m['bouton'][1];
     return implode("\n\n", array_merge($p, $m['apres'] ?? [], $m['note'] ?? [], ['Agora'])) . "\n";
 }
@@ -314,6 +315,8 @@ function mailHtml(array $m): string {
     $corps = $para($m['texte'], 'font-size:16px;line-height:1.55;color:#1a1a1a');
     if (isset($m['code'])) $corps .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:10px 0 22px"><tr><td align="center" bgcolor="#fff8ee" style="background:#fff8ee;border:2px solid #ff4d25;border-radius:20px;padding:22px 8px">'
         . "<span style=\"font-family:$titre;font-size:42px;line-height:1;font-weight:800;letter-spacing:9px;padding-left:9px;color:#ff4d25\">" . $e($m['code']) . '</span></td></tr></table>';
+    if (isset($m['copier'])) $corps .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 22px;table-layout:fixed"><tr><td bgcolor="#fff8ee" style="background:#fff8ee;border:2px solid #ff4d25;border-radius:15px;padding:14px 16px;word-break:break-all">'
+        . "<span style=\"font-family:Menlo,Consolas,monospace;font-size:14px;line-height:1.5;color:#1a1a1a;-webkit-user-select:all;user-select:all\">" . $e($m['copier']) . '</span></td></tr></table>';
     if (isset($m['bouton'])) $corps .= '<table role="presentation" cellpadding="0" cellspacing="0" style="margin:10px 0 22px"><tr><td bgcolor="#ff4d25" style="background:#ff4d25;border-radius:15px">'
         . '<a href="' . $e($m['bouton'][1]) . "\" style=\"display:inline-block;padding:15px 28px;font-family:$titre;font-size:16px;font-weight:800;color:#ffffff;text-decoration:none\">" . $e($m['bouton'][0]) . '</a></td></tr></table>';
     $corps .= $para($m['apres'] ?? [], 'font-size:16px;line-height:1.55;color:#1a1a1a');
@@ -331,6 +334,13 @@ function mailHtml(array $m): string {
 function mailCorps(array $m): string {
     $alt = 'alt-' . alea(12); $lie = 'lie-' . alea(12);
     $bloc = fn (string $type, string $v, string $plus = ''): string => "Content-Type: $type\r\nContent-Transfer-Encoding: base64\r\n$plus\r\n" . chunk_split(base64_encode($v));
+    if (isset($m['piece'])) {   // [nom du fichier, type, contenu]
+        [$nom, $type, $v] = $m['piece'];
+        unset($m['piece']);
+        $mix = 'mix-' . alea(12);
+        return "Content-Type: multipart/mixed; boundary=\"$mix\"\r\n\r\n--$mix\r\n" . mailCorps($m) . "--$mix\r\n"
+            . $bloc("$type; name=\"$nom\"", $v, "Content-Disposition: attachment; filename=\"$nom\"\r\n") . "--$mix--\r\n";
+    }
     return "Content-Type: multipart/alternative; boundary=\"$alt\"\r\n\r\n--$alt\r\n" . $bloc('text/plain; charset=utf-8', str_replace("\n", "\r\n", mailTexte($m)))
         . "--$alt\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=\"$lie\"\r\n\r\n--$lie\r\n" . $bloc('text/html; charset=utf-8', mailHtml($m))
         . "--$lie\r\n" . $bloc('image/png; name="agora.png"', (string) file_get_contents(__DIR__ . '/logo.png'), "Content-ID: <logo@agora-media.fr>\r\nContent-Disposition: inline; filename=\"agora.png\"\r\n")
@@ -625,7 +635,54 @@ function publier(array $c, int $n, string $attendu, bool $suite = false): array 
     sql('DELETE FROM branches WHERE nom = ?', [$b]);
     retirerDeLaFile($n);
     journal($c, 'publication', $p['title']);
+    foreach ($fichiers as $f) if (($f['status'] ?? '') === 'added' && preg_match(ARTICLE, nfc($f['filename']), $m)) {
+        storiesAttente(); sql('INSERT OR REPLACE INTO stories VALUES (?, ?, 0)', [$m[1], time()]);
+    }
     return ['etat' => 'publie'];
+}
+
+/* Story Instagram de chaque nouvel article : l'image est créée par GitHub à la mise en ligne (_outils/story),
+   puis envoyée par e-mail au premier administrateur, avec l'adresse de l'article. Personne d'autre ne la reçoit. */
+function storiesAttente(): void { sql('CREATE TABLE IF NOT EXISTS stories (slug TEXT PRIMARY KEY, quand INTEGER NOT NULL, libre INTEGER NOT NULL)'); }
+function imageStory(string $slug): ?string {
+    global $config;
+    $c = curl_init(($config['site'] ?? 'https://agora-media.fr') . '/assets/stories/' . rawurlencode($slug) . '.jpg?t=' . time());
+    curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_CONNECTTIMEOUT => 8, CURLOPT_FOLLOWLOCATION => false, CURLOPT_USERAGENT => 'agora-redaction']);
+    $r = curl_exec($c);
+    return is_string($r) && (int) curl_getinfo($c, CURLINFO_HTTP_CODE) === 200 && str_starts_with($r, "\xff\xd8") && strlen($r) < 5_000_000 ? $r : null;
+}
+function envoyerStories(): int {
+    ignore_user_abort(true);
+    storiesAttente();
+    $reste = 0;
+    foreach (sql('SELECT * FROM stories ORDER BY quand')->fetchAll() as $x) {
+        $tard = time() - $x['quand'] > 21600;   // toujours pas d'image après 6 heures : on le dit, avec le lien
+        if (sql('UPDATE stories SET libre = ? WHERE slug = ? AND libre <= ?', [time() + 60, $x['slug'], time()])->rowCount() !== 1) { $reste++; continue; }
+        try {
+            $a = json_decode((string) lireFichierMain("_contenu/articles/{$x['slug']}.json"), true);
+            if (!$a || ($a['publie'] ?? true) !== true) { sql('DELETE FROM stories WHERE slug = ?', [$x['slug']]); continue; }   // retiré entre-temps
+            $image = imageStory($x['slug']);
+            if ($image === null && !$tard) { $reste++; sql('UPDATE stories SET libre = 0 WHERE slug = ?', [$x['slug']]); continue; }
+            $admin = sql("SELECT * FROM comptes WHERE role = 'admin' AND mdp IS NOT NULL ORDER BY cree LIMIT 1")->fetch();
+            $titre = trim(html_entity_decode(strip_tags($a['titre']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $equipe = json_decode((string) lireFichierMain(EQUIPE), true) ?: [];
+            $noms = array_column(array_filter(array_intersect_key($equipe, array_flip($a['auteurs'])), fn ($e) => empty($e['collectif'])), 'nom');
+            $ascii = trim((string) preg_replace('/[^a-z0-9]+/', '-', strtr($x['slug'], ['é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e', 'à' => 'a', 'â' => 'a', 'ç' => 'c', 'ô' => 'o', 'ö' => 'o', 'î' => 'i', 'ï' => 'i', 'ù' => 'u', 'û' => 'u', 'œ' => 'oe'])), '-');
+            $message = ['titre' => $image ? 'Ta story est prête' : 'L’image de la story manque',
+                'texte' => ["« $titre » est en ligne.", $image ? 'L’image de la story est jointe à ce message.' : 'L’image n’a pas pu être créée automatiquement.',
+                    'Le lien à coller sur « Lire l’article » :'],
+                'copier' => 'https://agora-media.fr/article/' . rawurlencode($x['slug'])];
+            if ($noms) $message['apres'] = ['À mentionner : ' . implode(' et ', $noms) . '.'];
+            if ($image) $message['piece'] = ['story-' . substr($ascii, 0, 60) . '.jpg', 'image/jpeg', $image];
+            if ($admin) envoyerMail($admin['email'], "Story : $titre", $message);
+            sql('DELETE FROM stories WHERE slug = ?', [$x['slug']]);
+            journal(null, $image ? 'story envoyée' : 'story sans image', $titre);
+        } catch (Throwable $e) {
+            error_log('agora story: ' . $e->getMessage());
+            if (time() - $x['quand'] > 86400) sql('DELETE FROM stories WHERE slug = ?', [$x['slug']]); else $reste++;
+        }
+    }
+    return $reste;
 }
 
 /* Publications demandées, en attente de la vérification automatique. Avancées par GitHub dès qu'elle
@@ -946,7 +1003,7 @@ $actions = [
     'publier' => function () { global $entree; return publier(exiger('chef'), numero(), champ('sha', 64), ($entree['suite'] ?? false) === true); },
     'publications' => function () { exiger(); return ['numeros' => avancerFile()]; },
     // appelée par GitHub, sans connexion : ne fait que terminer ce qu'un rédacteur en chef a déjà demandé
-    'suite' => function () { limiter('suite', ip(), 120, 3600); return ['reste' => count(avancerFile())]; },
+    'suite' => function () { limiter('suite', ip(), 120, 3600); $n = count(avancerFile()); return ['reste' => $n + envoyerStories()]; },
 ];
 
 if (!isset($actions[$action])) throw new Refus('Action inconnue.', 404);
