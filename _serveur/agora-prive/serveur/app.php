@@ -562,6 +562,51 @@ function proposition(int $n): array {
         throw new Refus('Cette proposition n’est plus valable.', 409);
     return $p;
 }
+/* Article à relire : e-mail aux rédacteurs en chef et aux administrateurs, sauf à la personne qui l'envoie.
+   Trois cas : nouvel article, modification d'un article en ligne, article renvoyé après des corrections ($renvoi).
+   Dépublier, supprimer, FAQ et équipe ne préviennent personne : c'est validé aussitôt par qui le demande.
+   Les guides du robot ont leur propre message, réservé aux administrateurs (deposerGuide). */
+function prevenirRelecture(array $c, string $b, int $n, bool $renvoi = false): void {
+    try {
+        if (preg_match(BRANCHE_ROBOT, $b)) return;
+        foreach (gh('GET', repo('/compare/main...' . segments($b)))['files'] ?? [] as $f) {
+            if (!in_array($f['status'], ['added', 'modified'], true) || !preg_match(ARTICLE, nfc($f['filename']))) continue;
+            $a = json_decode((string) gh('GET', repo('/contents/' . segments($f['filename']) . '?ref=' . rawurlencode($b)), null, 'robot', true), true);
+            $nouveau = $f['status'] === 'added';
+            if (!$nouveau && (json_decode((string) lireFichierMain(nfc($f['filename'])), true)['publie'] ?? true) !== ($a['publie'] ?? true)) return;   // dépublier ou republier
+            $titre = trim(html_entity_decode(strip_tags((string) ($a['titre'] ?? '')), ENT_QUOTES | ENT_HTML5, 'UTF-8')) ?: 'Sans titre';
+            [$sujet, $entete, $phrase] = match (true) {
+                $renvoi => ['Article corrigé à relire', 'Un article corrigé à relire', "a corrigé « $titre » et le renvoie en relecture."],
+                $nouveau => ['Un article à relire', 'Un nouvel article à relire', "propose un article : « $titre »."],
+                default => ['Une modification à relire', 'Une modification à relire', "propose une modification de « $titre », déjà en ligne."]};
+            foreach (sql("SELECT * FROM comptes WHERE role IN ('chef', 'admin') AND mdp IS NOT NULL AND id <> ?", [$c['id']])->fetchAll() as $x) {
+                try {
+                    envoyerMail($x['email'], "$sujet : $titre", ['titre' => $entete, 'texte' => ["Bonjour {$x['nom']},", "{$c['nom']} $phrase"],
+                        'bouton' => [$nouveau || $renvoi ? 'Relire l’article' : 'Relire la modification', "https://agora-media.fr/redaction/#/relire/$n"],
+                        'note' => ['Rien n’est publié sans la validation d’un rédacteur en chef ou d’un administrateur.']]);
+                } catch (Throwable) { journal($c, 'e-mail de relecture non envoyé', $x['nom']); }
+            }
+            return;
+        }
+    } catch (Throwable $e) { error_log('agora relecture: ' . $e->getMessage()); }   // l'article est bien envoyé, l'e-mail n'est qu'une information
+}
+/* « Mettre à jour la proposition » : prévient une seule fois par demande de corrections. */
+function renvoyer(array $c): array {
+    $b = branche();
+    $n = numero();
+    $p = proposition($n);
+    if ($p['head']['ref'] !== $b) throw new Refus('Requête invalide.');
+    droitBranche($c, $b);
+    $avis = array_values(array_filter(gh('GET', repo("/pulls/$n/reviews?per_page=100")), fn ($r) => in_array($r['state'], ['CHANGES_REQUESTED', 'APPROVED'], true)));
+    $d = end($avis);
+    if (!$d || $d['state'] !== 'CHANGES_REQUESTED') return ['ok' => true];   // déjà annoncé à l'envoi en relecture
+    sql('CREATE TABLE IF NOT EXISTS renvois (numero INTEGER PRIMARY KEY, avis TEXT NOT NULL)');
+    $cle = count($avis) . '|' . ($d['submitted_at'] ?? '');
+    if (sql('INSERT INTO renvois VALUES (?, ?) ON CONFLICT (numero) DO UPDATE SET avis = excluded.avis WHERE avis <> excluded.avis', [$n, $cle])->rowCount() !== 1) return ['ok' => true];
+    journal($c, 'article corrigé', $p['title']);
+    prevenirRelecture($c, $b, $n, true);
+    return ['ok' => true];
+}
 /* Corrections demandées : e-mail à l'auteur du brouillon et aux rédacteurs qui signent l'article. */
 function prevenirCorrections(array $c, array $p, string $remarque): void {
     try {
@@ -616,7 +661,9 @@ function publier(array $c, int $n, string $attendu, bool $suite = false): array 
         $a = json_decode((string) gh('GET', repo('/contents/' . segments($f['filename']) . "?ref=$sha"), null, 'robot', true), true);
         if (empty($a['image'])) throw new Refus('Ajoute une photo avant de publier.', 409);
         if (isset($a['fiche_relecture'])) throw new Refus('La fiche de relecture doit être retirée avant de publier.', 409);
+        $article = [$f, $a];
     }
+    $annonce = isset($article) ? annonce($c, $b, ...$article) : null;   // lu avant la fusion : après, l'ancienne version a disparu
     $v = null;
     foreach (gh('GET', repo("/commits/$sha/check-runs"))['check_runs'] ?? [] as $x) if ($x['name'] === 'Vérifier et générer') { $v = $x; break; }
     if (!$v || $v['status'] !== 'completed') {
@@ -635,10 +682,60 @@ function publier(array $c, int $n, string $attendu, bool $suite = false): array 
     sql('DELETE FROM branches WHERE nom = ?', [$b]);
     retirerDeLaFile($n);
     journal($c, 'publication', $p['title']);
+    if ($annonce) { annoncesAttente(); sql('INSERT OR REPLACE INTO annonces VALUES (?, ?, ?, ?, 0)', [...$annonce, time()]); }
     foreach ($fichiers as $f) if (($f['status'] ?? '') === 'added' && preg_match(ARTICLE, nfc($f['filename']), $m)) {
         storiesAttente(); sql('INSERT OR REPLACE INTO stories VALUES (?, ?, 0)', [$m[1], time()]);
     }
     return ['etat' => 'publie'];
+}
+
+/* « Ton article est publié » : à la personne qui l'a envoyé et aux rédacteurs qui le signent, sauf à qui vient de le valider.
+   Pour une modification, seulement à la personne qui l'a proposée. Dépublier ou republier n'annonce rien.
+   L'e-mail part quand la page est vraiment en ligne, appelé comme les stories par /api/suite. */
+function annoncesAttente(): void { sql('CREATE TABLE IF NOT EXISTS annonces (slug TEXT PRIMARY KEY, nouveau INTEGER NOT NULL, comptes TEXT NOT NULL, quand INTEGER NOT NULL, libre INTEGER NOT NULL)'); }
+function annonce(array $c, string $b, array $f, array $a): ?array {
+    if (!preg_match(ARTICLE, nfc($f['filename']), $m) || ($a['publie'] ?? true) !== true) return null;
+    $nouveau = $f['status'] === 'added';
+    if (!$nouveau && (json_decode((string) lireFichierMain(nfc($f['filename'])), true)['publie'] ?? true) !== true) return null;   // republié
+    $proprietaire = sql('SELECT compte FROM branches WHERE nom = ?', [$b])->fetchColumn();
+    $ids = [];
+    foreach (sql('SELECT id, auteur FROM comptes WHERE mdp IS NOT NULL AND id <> ?', [$c['id']])->fetchAll() as $x)
+        if ($x['id'] === $proprietaire || ($nouveau && $x['auteur'] && in_array($x['auteur'], $a['auteurs'] ?? [], true))) $ids[] = $x['id'];
+    return $ids ? [$m[1], (int) $nouveau, implode(',', $ids)] : null;
+}
+function enLigne(string $slug): bool {
+    global $config;
+    $c = curl_init(($config['site'] ?? 'https://agora-media.fr') . '/article/' . rawurlencode($slug) . ($config['page'] ?? '') . '?t=' . time());
+    curl_setopt_array($c, [CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15, CURLOPT_CONNECTTIMEOUT => 8, CURLOPT_FOLLOWLOCATION => false, CURLOPT_USERAGENT => 'agora-redaction']);
+    curl_exec($c);
+    return (int) curl_getinfo($c, CURLINFO_HTTP_CODE) === 200;
+}
+function envoyerAnnonces(): int {
+    ignore_user_abort(true);
+    annoncesAttente();
+    $reste = 0;
+    foreach (sql('SELECT * FROM annonces ORDER BY quand')->fetchAll() as $x) {
+        if (sql('UPDATE annonces SET libre = ? WHERE slug = ? AND libre <= ?', [time() + 60, $x['slug'], time()])->rowCount() !== 1) { $reste++; continue; }
+        try {
+            $a = json_decode((string) lireFichierMain("_contenu/articles/{$x['slug']}.json"), true);
+            if (!$a || ($a['publie'] ?? true) !== true || time() - $x['quand'] > 86400) { sql('DELETE FROM annonces WHERE slug = ?', [$x['slug']]); continue; }   // retiré entre-temps
+            // modification : la page existait déjà, on laisse au site le temps de se mettre à jour
+            if ($x['nouveau'] ? !enLigne($x['slug']) : time() - $x['quand'] < 150) { $reste++; sql('UPDATE annonces SET libre = 0 WHERE slug = ?', [$x['slug']]); continue; }
+            $titre = trim(html_entity_decode(strip_tags($a['titre']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $restants = explode(',', $x['comptes']);
+            foreach ($restants as $id) {
+                if ($k = sql('SELECT * FROM comptes WHERE id = ?', [$id])->fetch())
+                    envoyerMail($k['email'], $x['nouveau'] ? "Ton article est publié : $titre" : "Ta modification est publiée : $titre", [
+                        'titre' => $x['nouveau'] ? 'Ton article est publié !' : 'Ta modification est publiée',
+                        'texte' => ["Bonjour {$k['nom']},", $x['nouveau'] ? "Ton article « $titre » est publié sur Agora." : "Ta modification de « $titre » est en ligne sur Agora."],
+                        'bouton' => ['Voir l’article', 'https://agora-media.fr/article/' . rawurlencode($x['slug'])]]);
+                array_shift($restants);   // déjà prévenu : une panne au suivant ne lui renvoie rien
+                sql('UPDATE annonces SET comptes = ? WHERE slug = ?', [implode(',', $restants), $x['slug']]);
+            }
+            sql('DELETE FROM annonces WHERE slug = ?', [$x['slug']]);
+        } catch (Throwable $e) { error_log('agora annonce: ' . $e->getMessage()); $reste++; }
+    }
+    return $reste;
 }
 
 /* Story Instagram de chaque nouvel article : l'image est créée par GitHub à la mise en ligne (_outils/story),
@@ -980,8 +1077,10 @@ $actions = [
         $titre = mb_substr(trim(preg_replace('/[\x00-\x1f]/', ' ', champ('titre', 400))), 0, 200) ?: 'Proposition';
         $p = gh('POST', repo('/pulls'), ['title' => $titre, 'head' => $b, 'base' => 'main', 'body' => 'Proposé par **' . $c['nom'] . '** via l’espace rédaction.']);
         journal($c, 'envoi en relecture', $titre);
+        prevenirRelecture($c, $b, (int) $p['number']);
         return ['proposition' => ['number' => $p['number'], 'title' => $p['title'], 'head' => ['ref' => $b, 'sha' => $p['head']['sha'] ?? null]]];
     },
+    'renvoyer' => fn () => renvoyer(exiger()),
     'abandonner' => function () {
         $c = exiger();
         $b = branche();
@@ -1008,7 +1107,7 @@ $actions = [
     'publier' => function () { global $entree; return publier(exiger('chef'), numero(), champ('sha', 64), ($entree['suite'] ?? false) === true); },
     'publications' => function () { exiger(); return ['numeros' => avancerFile()]; },
     // appelée par GitHub, sans connexion : ne fait que terminer ce qu'un rédacteur en chef a déjà demandé
-    'suite' => function () { limiter('suite', ip(), 120, 3600); $n = count(avancerFile()); return ['reste' => $n + envoyerStories()]; },
+    'suite' => function () { limiter('suite', ip(), 120, 3600); $n = count(avancerFile()); return ['reste' => $n + envoyerAnnonces() + envoyerStories()]; },
 ];
 
 if (!isset($actions[$action])) throw new Refus('Action inconnue.', 404);

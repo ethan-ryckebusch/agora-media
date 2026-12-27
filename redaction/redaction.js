@@ -1920,7 +1920,9 @@
       citees.forEach(function (c) { if (imagesTexte[c]) fichiers.push({ chemin: c, base64: imagesTexte[c].base64 }); });
       var titreTxt = texteBrut(r.donnees.titre);
       occupe(bouton, commit(branche, fichiers, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt + '\n\nProposé par ' + session.nom + ' via l’espace rédaction.').then(function () {
-        if (!versRelecture || ctx.pr) return null;
+        if (!versRelecture) return null;
+        /* après des corrections : les relecteurs sont prévenus (le serveur vérifie qu'il y en avait) */
+        if (ctx.pr) return api('renvoyer', { branche: branche, numero: ctx.pr.number }).catch(function () { return null; });
         return proposer(branche, (ctx.existant ? 'Modification : ' : 'Article : ') + titreTxt);
       }).then(function () {
         modifie = false;
